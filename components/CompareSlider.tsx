@@ -1,21 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getImageSize, PREVIEW_MAX_EDGE, resizeCanvas } from "@/lib/previewSize";
 
 interface CompareSliderProps {
   originalImage: HTMLImageElement;
   resultCanvas: HTMLCanvasElement;
-  /** 블러 값이 바꿀 때마다 resultCanvas 내용을 다시 반영하기 위한 키 */
-  renderKey: string;
+  /** 새 픽셀이 그려졌을 때만 비교 화면을 갱신한다. */
+  resultVersion: number;
   /** true일 때만 사진 탭이 초점 변경으로 처리됨 (슬라이더 분리와 겹치지 않음) */
   tapFocusMode: boolean;
   subjectLocked?: boolean;
   focusPoint?: RatioPoint | null;
   /** 이미지 표시 영역 안에서의 탭 좌표(0~1) */
   onTapFocus?: (point: { xRatio: number; yRatio: number }) => void;
+  /** 짧은 탭이 아니라 드래그로 영역을 지정했을 때 (0~1 비율 박스) */
+  onBoxFocus?: (box: RatioBox) => void;
 }
 
 type RatioPoint = { xRatio: number; yRatio: number };
+type RatioBox = { xMin: number; yMin: number; xMax: number; yMax: number };
 type ImageFrame = { left: number; top: number; width: number; height: number };
 
 const TAP_MOVE_THRESHOLD_PX = 12;
@@ -49,11 +53,12 @@ function getContainedImageFrame(
 export default function CompareSlider({
   originalImage,
   resultCanvas,
-  renderKey,
+  resultVersion,
   tapFocusMode,
   subjectLocked = false,
   focusPoint = null,
   onTapFocus,
+  onBoxFocus,
 }: CompareSliderProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -64,6 +69,13 @@ export default function CompareSlider({
   const handleDraggingRef = useRef(false);
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const movedPastThresholdRef = useRef(false);
+  // tapFocusMode에서 드래그 중인 박스를 화면(컨테이너 기준 px)에 실시간으로 그리기 위한 상태
+  const [dragBoxPixels, setDragBoxPixels] = useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
+  } | null>(null);
 
   const updateImageFrame = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -111,30 +123,39 @@ export default function CompareSlider({
   useEffect(() => {
     const canvas = beforeCanvasRef.current;
     if (!canvas) return;
-    canvas.width = originalImage.naturalWidth;
-    canvas.height = originalImage.naturalHeight;
-    canvas.getContext("2d")?.drawImage(originalImage, 0, 0);
+    const { width, height } = getImageSize(originalImage, PREVIEW_MAX_EDGE);
+    resizeCanvas(canvas, width, height);
+    const ctx = canvas.getContext("2d");
+    ctx?.clearRect(0, 0, width, height);
+    ctx?.drawImage(originalImage, 0, 0, width, height);
   }, [originalImage]);
 
   useEffect(() => {
     const canvas = afterCanvasRef.current;
     if (!canvas) return;
-    canvas.width = resultCanvas.width;
-    canvas.height = resultCanvas.height;
-    canvas.getContext("2d")?.drawImage(resultCanvas, 0, 0);
-  }, [resultCanvas, renderKey]);
+    const { width, height } = resultCanvas;
+    resizeCanvas(canvas, width, height);
+    const ctx = canvas.getContext("2d");
+    ctx?.clearRect(0, 0, width, height);
+    ctx?.drawImage(resultCanvas, 0, 0);
+  }, [resultCanvas, resultVersion]);
 
   const getRelativeX = useCallback(
     (clientX: number): number => {
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return splitX;
-      return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      if (!rect || !imageFrame || !imageFrame.width) return splitX;
+      const x = clientX - rect.left - imageFrame.left;
+      return Math.max(0, Math.min(1, x / imageFrame.width));
     },
-    [splitX]
+    [imageFrame, splitX]
   );
 
   const getImagePoint = useCallback(
-    (clientX: number, clientY: number): { xRatio: number; yRatio: number } | null => {
+    (
+      clientX: number,
+      clientY: number,
+      opts?: { clamp?: boolean }
+    ): { xRatio: number; yRatio: number } | null => {
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return null;
 
@@ -144,10 +165,13 @@ export default function CompareSlider({
         originalImage.naturalWidth,
         originalImage.naturalHeight
       );
-      const xRatio = (clientX - rect.left - frame.left) / frame.width;
-      const yRatio = (clientY - rect.top - frame.top) / frame.height;
+      let xRatio = (clientX - rect.left - frame.left) / frame.width;
+      let yRatio = (clientY - rect.top - frame.top) / frame.height;
 
-      if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) {
+      if (opts?.clamp) {
+        xRatio = Math.max(0, Math.min(1, xRatio));
+        yRatio = Math.max(0, Math.min(1, yRatio));
+      } else if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) {
         return null;
       }
 
@@ -214,6 +238,17 @@ export default function CompareSlider({
       if (handleDraggingRef.current && !tapFocusMode) {
         setSplitX(getRelativeX(e.clientX));
       }
+      if (tapFocusMode && movedPastThresholdRef.current) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (rect) {
+          setDragBoxPixels({
+            x0: Math.min(start.x, e.clientX) - rect.left,
+            y0: Math.min(start.y, e.clientY) - rect.top,
+            x1: Math.max(start.x, e.clientX) - rect.left,
+            y1: Math.max(start.y, e.clientY) - rect.top,
+          });
+        }
+      }
     },
     [getRelativeX, tapFocusMode]
   );
@@ -230,11 +265,29 @@ export default function CompareSlider({
 
       if (e.pointerType === "mouse" && e.button !== 0) {
         pointerStartRef.current = null;
+        setDragBoxPixels(null);
         return;
       }
 
       const start = pointerStartRef.current;
+      const wasBoxDrag = tapFocusMode && movedPastThresholdRef.current;
       pointerStartRef.current = null;
+      setDragBoxPixels(null);
+
+      if (wasBoxDrag && start) {
+        movedPastThresholdRef.current = false;
+        const startPoint = getImagePoint(start.x, start.y, { clamp: true });
+        const endPoint = getImagePoint(e.clientX, e.clientY, { clamp: true });
+        if (startPoint && endPoint) {
+          onBoxFocus?.({
+            xMin: Math.min(startPoint.xRatio, endPoint.xRatio),
+            yMin: Math.min(startPoint.yRatio, endPoint.yRatio),
+            xMax: Math.max(startPoint.xRatio, endPoint.xRatio),
+            yMax: Math.max(startPoint.yRatio, endPoint.yRatio),
+          });
+        }
+        return;
+      }
 
       if (handleDraggingRef.current || movedPastThresholdRef.current || !start) {
         movedPastThresholdRef.current = false;
@@ -254,7 +307,7 @@ export default function CompareSlider({
       }
       movedPastThresholdRef.current = false;
     },
-    [getImagePoint, getRelativeX, onTapFocus, tapFocusMode]
+    [getImagePoint, getRelativeX, onBoxFocus, onTapFocus, tapFocusMode]
   );
 
   const onContainerPointerCancel = useCallback(
@@ -269,6 +322,7 @@ export default function CompareSlider({
       pointerStartRef.current = null;
       movedPastThresholdRef.current = false;
       handleDraggingRef.current = false;
+      setDragBoxPixels(null);
     },
     [tapFocusMode]
   );
@@ -276,7 +330,7 @@ export default function CompareSlider({
   const splitPercent = `${(splitX * 100).toFixed(2)}%`;
   const showSplit = !tapFocusMode;
   const focusMarker =
-    subjectLocked && focusPoint && imageFrame
+    focusPoint && imageFrame
       ? {
           left: imageFrame.left + imageFrame.width * focusPoint.xRatio,
           top: imageFrame.top + imageFrame.height * focusPoint.yRatio,
@@ -288,85 +342,117 @@ export default function CompareSlider({
       ref={containerRef}
       className={`group relative w-full h-full overflow-hidden rounded-2xl select-none ${
         tapFocusMode
-          ? "cursor-crosshair touch-manipulation"
+          ? "cursor-crosshair touch-none"
           : "cursor-col-resize touch-manipulation"
       }`}
-      style={{ touchAction: "manipulation" }}
+      style={{ touchAction: tapFocusMode ? "none" : "manipulation" }}
       onPointerDown={onContainerPointerDown}
       onPointerMove={onContainerPointerMove}
       onPointerUp={onContainerPointerUp}
       onPointerCancel={onContainerPointerCancel}
     >
-      <canvas
-        ref={afterCanvasRef}
-        className="absolute inset-0 m-auto max-w-full max-h-full"
-        style={{ display: "block", top: 0, bottom: 0, left: 0, right: 0 }}
-      />
-
-      {showSplit && (
-        <>
-          <div
-            className="absolute inset-0 overflow-hidden"
-            style={{ clipPath: `inset(0 ${(1 - splitX) * 100}% 0 0)` }}
-          >
-            <canvas
-              ref={beforeCanvasRef}
-              className="absolute inset-0 m-auto max-w-full max-h-full"
-              style={{ display: "block", top: 0, bottom: 0, left: 0, right: 0 }}
-            />
-          </div>
-
-          <div
-            className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.8)] pointer-events-none"
-            style={{ left: splitPercent }}
+      <div className="absolute" style={imageFrame ?? { visibility: "hidden" }}>
+        <canvas ref={afterCanvasRef} className="absolute inset-0 block h-full w-full" />
+        <div
+          className="absolute inset-0 overflow-hidden"
+          hidden={!showSplit}
+          style={{ clipPath: `inset(0 ${(1 - splitX) * 100}% 0 0)` }}
+        >
+          <canvas
+            ref={beforeCanvasRef}
+            className="absolute inset-0 block h-full w-full"
           />
+        </div>
+        {showSplit && (
+          <>
+            <div
+              className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.8)] pointer-events-none"
+              style={{ left: splitPercent }}
+            />
 
-          <div
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 touch-none"
-            style={{ left: splitPercent, touchAction: "none" }}
-            onPointerDown={onHandlePointerDown}
-            onPointerMove={onHandlePointerMove}
-            onPointerUp={onHandlePointerUp}
-            onPointerCancel={onHandlePointerUp}
-          >
-            <div className="w-10 h-10 rounded-full bg-white shadow-xl flex items-center justify-center gap-0.5">
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
-                <path
-                  d="M6 1L1 6L6 11"
-                  stroke="black"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-              <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
-                <path
-                  d="M2 1L7 6L2 11"
-                  stroke="black"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+            <div
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 touch-none"
+              style={{ left: splitPercent, touchAction: "none" }}
+              onPointerDown={onHandlePointerDown}
+              onPointerMove={onHandlePointerMove}
+              onPointerUp={onHandlePointerUp}
+              onPointerCancel={onHandlePointerUp}
+              role="slider"
+              tabIndex={0}
+              aria-label="원본과 결과 비교"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(splitX * 100)}
+              onKeyDown={(event) => {
+                const change: Record<string, number> = {
+                  ArrowLeft: splitX - 0.05,
+                  ArrowDown: splitX - 0.05,
+                  ArrowRight: splitX + 0.05,
+                  ArrowUp: splitX + 0.05,
+                  Home: 0,
+                  End: 1,
+                };
+                if (change[event.key] === undefined) return;
+                event.preventDefault();
+                setSplitX(Math.max(0, Math.min(1, change[event.key])));
+              }}
+            >
+              <div className="w-10 h-10 rounded-full bg-white shadow-xl flex items-center justify-center gap-0.5">
+                <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+                  <path
+                    d="M6 1L1 6L6 11"
+                    stroke="black"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
+                  <path
+                    d="M2 1L7 6L2 11"
+                    stroke="black"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </div>
             </div>
+          </>
+        )}
+      </div>
+      {showSplit && (
+        <div className="absolute top-3 inset-x-0 flex justify-center pointer-events-none">
+          <div className="grid grid-cols-[6rem_auto_6rem] items-center bg-black/65 backdrop-blur-sm text-white text-xs font-medium px-3 py-1.5 rounded-full border border-white/10 lg:opacity-30 lg:transition-opacity lg:duration-300 lg:group-hover:opacity-100">
+            <span className="text-zinc-300 text-right pr-2">← 원본</span>
+            <span className="text-zinc-600 text-center">|</span>
+            <span className="text-blue-200 text-left pl-2">블러 결과 →</span>
           </div>
-
-          <div className="absolute top-3 inset-x-0 flex justify-center pointer-events-none">
-            <div className="grid grid-cols-[6rem_auto_6rem] items-center bg-black/65 backdrop-blur-sm text-white text-xs font-medium px-3 py-1.5 rounded-full border border-white/10 lg:opacity-30 lg:transition-opacity lg:duration-300 lg:group-hover:opacity-100">
-              <span className="text-zinc-300 text-right pr-2">← 원본</span>
-              <span className="text-zinc-600 text-center">|</span>
-              <span className="text-blue-200 text-left pl-2">블러 결과 →</span>
-            </div>
-          </div>
-        </>
+        </div>
       )}
 
       {tapFocusMode && (
         <div className="absolute top-3 inset-x-0 flex justify-center pointer-events-none">
           <div className="bg-black/65 backdrop-blur-sm text-sky-200 text-xs font-medium px-3 py-1.5 rounded-full border border-sky-500/30">
-            {subjectLocked ? "피사체 잠금 활성" : "탭하여 초점 맞추기"}
+            {subjectLocked
+              ? "피사체 보호 중"
+              : focusPoint
+                ? "초점 범위를 적용했습니다. 다른 위치를 선택할 수 있습니다."
+                : "사진을 탭하거나 피사체 주변을 드래그하세요"}
           </div>
         </div>
+      )}
+
+      {dragBoxPixels && (
+        <div
+          className="absolute z-20 rounded-sm border-2 border-sky-300 bg-sky-400/15 pointer-events-none"
+          style={{
+            left: dragBoxPixels.x0,
+            top: dragBoxPixels.y0,
+            width: dragBoxPixels.x1 - dragBoxPixels.x0,
+            height: dragBoxPixels.y1 - dragBoxPixels.y0,
+          }}
+        />
       )}
 
       {focusMarker && (

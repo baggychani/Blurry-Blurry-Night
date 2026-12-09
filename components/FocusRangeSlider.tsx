@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 interface FocusRangeSliderProps {
   value: [number, number];
@@ -64,7 +64,6 @@ export default function FocusRangeSlider({
   } | null>(null);
 
   const halfHit = EDGE_HIT / 2;
-  const [isInteracting, setIsInteracting] = useState(false);
 
   useEffect(() => {
     pendingRef.current = value;
@@ -145,7 +144,9 @@ export default function FocusRangeSlider({
   const getPercent = (clientX: number): number => {
     if (!containerRef.current) return 0;
     const rect = containerRef.current.getBoundingClientRect();
-    return Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    return rect.width
+      ? Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100))
+      : 0;
   };
 
   const endDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -154,7 +155,6 @@ export default function FocusRangeSlider({
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     dragRef.current = null;
-    setIsInteracting(false);
     if (hadDrag && onCommit) {
       onCommit(pendingRef.current);
     }
@@ -171,7 +171,6 @@ export default function FocusRangeSlider({
         startPct: getPercent(e.clientX),
         startRange: [value[0], value[1]],
       };
-      setIsInteracting(true);
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
@@ -198,6 +197,30 @@ export default function FocusRangeSlider({
   });
 
   const [min, max] = value;
+  const adjustWithKeyboard = (e: React.KeyboardEvent, handle: "left" | "right") => {
+    if (disabled) return;
+    const low = handle === "left" ? 0 : min + 6;
+    const high = handle === "left" ? max - 6 : 100;
+    const current = handle === "left" ? min : max;
+    const values: Record<string, number> = {
+      ArrowLeft: current - 1,
+      ArrowDown: current - 1,
+      ArrowRight: current + 1,
+      ArrowUp: current + 1,
+      PageDown: current - 10,
+      PageUp: current + 10,
+      Home: low,
+      End: high,
+    };
+    const requested = values[e.key];
+    if (requested === undefined) return;
+    e.preventDefault();
+    const position = Math.min(high, Math.max(low, requested));
+    const next: [number, number] = handle === "left" ? [position, max] : [min, position];
+    pendingRef.current = next;
+    if (onCommit) onCommit(next);
+    else onChange(next);
+  };
 
   return (
     <div
@@ -236,10 +259,16 @@ export default function FocusRangeSlider({
 
         <div
           {...makeHandlers("left")}
-          className="absolute inset-y-0 z-20 flex items-center justify-center cursor-ew-resize"
+          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-sky-300/30"
           style={{ left: `calc(${min}% - ${halfHit}px)`, width: EDGE_HIT }}
           role="slider"
           aria-label="초점 범위 왼쪽"
+          aria-valuemin={0}
+          aria-valuemax={max - 6}
+          aria-valuenow={min}
+          aria-disabled={disabled}
+          tabIndex={disabled ? -1 : 0}
+          onKeyDown={(event) => adjustWithKeyboard(event, "left")}
         >
           <div className="w-0.5 h-8 rounded-full bg-white/95 shadow pointer-events-none" />
         </div>
@@ -255,25 +284,27 @@ export default function FocusRangeSlider({
 
         <div
           {...makeHandlers("right")}
-          className="absolute inset-y-0 z-20 flex items-center justify-center cursor-ew-resize"
+          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-sky-300/30"
           style={{ left: `calc(${max}% - ${halfHit}px)`, width: EDGE_HIT }}
           role="slider"
           aria-label="초점 범위 오른쪽"
+          aria-valuemin={min + 6}
+          aria-valuemax={100}
+          aria-valuenow={max}
+          aria-disabled={disabled}
+          tabIndex={disabled ? -1 : 0}
+          onKeyDown={(event) => adjustWithKeyboard(event, "right")}
         >
           <div className="w-0.5 h-8 rounded-full bg-white/95 shadow pointer-events-none" />
         </div>
       </div>
 
       <div className="flex justify-between items-center mt-1.5">
-        <span className="text-zinc-500 text-xs">← 가까이</span>
-        <span
-          className={`text-zinc-400 text-xs tabular-nums transition-opacity duration-200 ${
-            isInteracting ? "opacity-100" : "opacity-0"
-          }`}
-        >
+        <span className="text-slate-300 text-xs">← 가까이</span>
+        <span className="text-slate-300 text-xs tabular-nums">
           {min}% - {max}%
         </span>
-        <span className="text-zinc-500 text-xs">멀리 →</span>
+        <span className="text-slate-300 text-xs">멀리 →</span>
       </div>
     </div>
   );

@@ -2,51 +2,15 @@
 
 import "./depthWorkerInit";
 import { env, pipeline } from "@huggingface/transformers";
+import type {
+  ImageInferenceRequest,
+  ImageInferenceResponse,
+} from "./imageInferenceProtocol";
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 
-/**
- * 모바일: 가볍고 빠른 V2 Small(WASM/CPU, 기존 V1 small과 동급 비용).
- * 데스크톱 + WebGPU 지원 시: V2 Large(WebGPU) — 같은 GPU 자원을 그냥 놀리지 않고 훨씬
- * 정교한 depth map을 뽑아낸다. Large는 CC-BY-NC-4.0(비상업)이라 상업적 재배포 시 주의.
- */
-const SMALL_MODEL_ID = "onnx-community/depth-anything-v2-small";
-const LARGE_MODEL_ID = "onnx-community/depth-anything-v2-large";
-
-type DeviceTier = "mobile" | "desktop";
-
-type DepthWorkerRequest =
-  | {
-      type: "load";
-      tier?: DeviceTier;
-    }
-  | {
-      type: "estimate";
-      id: number;
-      imageDataUrl: string;
-    };
-
-type DepthWorkerResponse =
-  | {
-      type: "ready";
-    }
-  | {
-      type: "progress";
-      data: DepthProgress;
-    }
-  | {
-      type: "result";
-      id: number;
-      data: Uint8Array;
-      width: number;
-      height: number;
-    }
-  | {
-      type: "error";
-      id?: number;
-      error: string;
-    };
+const DEPTH_MODEL_ID = "onnx-community/depth-anything-v2-small";
 
 type RawDepthImage = {
   data: Uint8Array | Uint8ClampedArray | Float32Array;
@@ -54,56 +18,23 @@ type RawDepthImage = {
   height: number;
 };
 
-type DepthProgress = {
-  status?: string;
-  file?: string;
-  progress?: number;
-  loaded?: number;
-  total?: number;
-};
+let estimatorPromise: Promise<unknown> | null = null;
 
-let depthEstimatorPromise: Promise<unknown> | null = null;
-// "load" 메시지에서 정해진 뒤 이후 "estimate" 호출에서도 재사용 (getEstimator는 최초 1회만 실행)
-let resolvedTier: DeviceTier = "mobile";
-
-function post(response: DepthWorkerResponse, transfer?: Transferable[]) {
+function post(response: ImageInferenceResponse, transfer?: Transferable[]) {
   self.postMessage(response, { transfer });
 }
 
-function supportsWebGPU(): boolean {
-  return typeof navigator !== "undefined" && "gpu" in navigator;
-}
-
-function loadSmallModel(onProgress: (p: DepthProgress) => void) {
-  // dtype 미지정 시 wasm 디바이스는 자동으로 q8(양자화)을 쓴다 (transformers.js 기본값)
-  return pipeline("depth-estimation", SMALL_MODEL_ID, {
-    progress_callback: onProgress,
+function getEstimator(id: number) {
+  estimatorPromise ??= pipeline("depth-estimation", DEPTH_MODEL_ID, {
+    device: "wasm",
+    dtype: "q8",
+    progress_callback: (event) => {
+      if (event.status === "progress" && event.file.endsWith(".onnx")) {
+        post({ type: "progress", id, progress: event.progress });
+      }
+    },
   });
-}
-
-function getEstimator(tier: DeviceTier) {
-  if (depthEstimatorPromise) return depthEstimatorPromise;
-
-  const onProgress = (progress: DepthProgress) => {
-    console.log("[DepthWorker] 상태:", progress);
-    post({ type: "progress", data: progress });
-  };
-
-  if (tier === "desktop" && supportsWebGPU()) {
-    console.log("[DepthWorker] 데스크톱 + WebGPU 감지 → V2 Large 로드");
-    depthEstimatorPromise = pipeline("depth-estimation", LARGE_MODEL_ID, {
-      device: "webgpu",
-      dtype: "q4f16",
-      progress_callback: onProgress,
-    }).catch((e) => {
-      console.warn("[DepthWorker] WebGPU Large 모델 로드 실패, Small(WASM)로 대체:", e);
-      return loadSmallModel(onProgress);
-    });
-  } else {
-    depthEstimatorPromise = loadSmallModel(onProgress);
-  }
-
-  return depthEstimatorPromise;
+  return estimatorPromise;
 }
 
 function isRawDepthImage(value: unknown): value is RawDepthImage {
@@ -124,7 +55,20 @@ function extractDepthImage(result: unknown): RawDepthImage {
   }
 
   const record = result as Record<string, unknown>;
-  const depth = record.depth ?? record.predicted_depth;
+  const prediction = record.predicted_depth as
+    | { data?: unknown; dims?: number[] }
+    | undefined;
+  const predictionHeight = prediction?.dims?.at(-2);
+  const predictionWidth = prediction?.dims?.at(-1);
+  if (
+    prediction?.data instanceof Float32Array &&
+    predictionWidth &&
+    predictionHeight &&
+    prediction.data.length === predictionWidth * predictionHeight
+  ) {
+    return { data: prediction.data, width: predictionWidth, height: predictionHeight };
+  }
+  const depth = record.depth;
 
   if (!isRawDepthImage(depth)) {
     throw new Error("Depth result does not contain an image-like depth map");
@@ -259,41 +203,24 @@ function normalizeDepth(depth: RawDepthImage): Uint8Array {
 
   return stretchFloatDepth(source, pixelCount);
 }
-self.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
-  const message = event.data;
 
+self.onmessage = async (event: MessageEvent<ImageInferenceRequest>) => {
+  const { id, imageDataUrl } = event.data;
   try {
-    if (message.type === "load") {
-      resolvedTier = message.tier ?? "mobile";
-      await getEstimator(resolvedTier);
-      post({ type: "ready" });
-      return;
-    }
+    const estimator = await getEstimator(id);
+    post({ type: "estimating", id });
+    const result = await (estimator as (input: string) => Promise<unknown>)(imageDataUrl);
+    const depth = extractDepthImage(result);
+    const data = normalizeDepth(depth);
 
-    if (message.type === "estimate") {
-      const estimator = await getEstimator(resolvedTier);
-      const result = await (estimator as (input: string) => Promise<unknown>)(
-        message.imageDataUrl
-      );
-      const depth = extractDepthImage(result);
-      const data = normalizeDepth(depth);
-
-      post(
-        {
-          type: "result",
-          id: message.id,
-          data,
-          width: depth.width,
-          height: depth.height,
-        },
-        [data.buffer]
-      );
-    }
-  } catch (err) {
+    post({ type: "result", id, data, width: depth.width, height: depth.height }, [
+      data.buffer,
+    ]);
+  } catch (error) {
     post({
       type: "error",
-      id: message.type === "estimate" ? message.id : undefined,
-      error: err instanceof Error ? err.message : String(err),
+      id,
+      error: error instanceof Error ? error.message : String(error),
     });
   }
 };

@@ -7,18 +7,17 @@
  * holes before producing a soft mask for depth-guided compositing.
  */
 
-export interface RegionMask {
-  data: Uint8Array;
-  softData: Uint8Array;
-  width: number;
-  height: number;
-}
+import type { ImageInferenceResult } from "./imageInferenceProtocol";
+import type { SubjectMask } from "./webglComposite";
+import { getImageSize } from "./previewSize";
 
-const WORK_MAX_EDGE = 640;
+const WORK_MAX_EDGE = 480;
 const BASE_COLOR_DIST_THRESHOLD = 38;
 const BASE_LUMA_DIST_THRESHOLD = 42;
 const MAX_REGION_RATIO = 0.5;
 const MIN_REGION_RATIO = 0.002;
+const pixelCache = new WeakMap<HTMLImageElement, Uint8ClampedArray>();
+const depthCache = new WeakMap<ImageInferenceResult, Uint8Array>();
 
 type SeedStats = {
   r: number;
@@ -106,6 +105,7 @@ function growWithThresholds(
   sx: number,
   sy: number,
   stats: SeedStats,
+  depth: Uint8Array,
   looseness: number
 ): { mask: Uint8Array; count: number } {
   const mask = new Uint8Array(w * h);
@@ -116,6 +116,8 @@ function growWithThresholds(
   const lumaLimit = stats.lumaThreshold * looseness;
   const stepColorLimit = 34 * looseness;
   const stepLumaLimit = 30 * looseness;
+  const seedIdx = sy * w + sx;
+  const seedDepth = depth[seedIdx];
 
   let qHead = 0;
   let qTail = 0;
@@ -129,6 +131,12 @@ function growWithThresholds(
   };
 
   const accepted = (idx: number, fromIdx: number): boolean => {
+    if (
+      Math.abs(depth[idx] - seedDepth) > 38 ||
+      Math.abs(depth[idx] - depth[fromIdx]) > 18
+    ) {
+      return false;
+    }
     const base = idx * 4;
     const r = pixels[base];
     const g = pixels[base + 1];
@@ -154,15 +162,12 @@ function growWithThresholds(
     );
   };
 
-  const seedIdx = sy * w + sx;
   enqueue(seedIdx);
 
   while (qHead < qTail && count < maxPixels) {
     const idx = queue[qHead++];
     const x = idx % w;
     const y = (idx / w) | 0;
-
-    if (idx !== seedIdx && !accepted(idx, idx)) continue;
 
     mask[idx] = 1;
     count++;
@@ -245,39 +250,52 @@ function countMaskPixels(mask: Uint8Array): number {
 export function growRegionFromPoint(
   image: HTMLImageElement,
   xRatio: number,
-  yRatio: number
-): RegionMask {
-  const W = image.naturalWidth;
-  const H = image.naturalHeight;
-  const longEdge = Math.max(W, H);
-  const scale = longEdge > WORK_MAX_EDGE ? WORK_MAX_EDGE / longEdge : 1;
-  const pw = Math.max(1, Math.round(W * scale));
-  const ph = Math.max(1, Math.round(H * scale));
-
-  const canvas = document.createElement("canvas");
-  canvas.width = pw;
-  canvas.height = ph;
-  const ctx = canvas.getContext("2d")!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, 0, 0, pw, ph);
-  const pixels = ctx.getImageData(0, 0, pw, ph).data;
+  yRatio: number,
+  depth: ImageInferenceResult
+): SubjectMask | null {
+  const { width: pw, height: ph } = getImageSize(image, WORK_MAX_EDGE);
+  let pixels = pixelCache.get(image);
+  if (!pixels) {
+    const canvas = document.createElement("canvas");
+    canvas.width = pw;
+    canvas.height = ph;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(image, 0, 0, pw, ph);
+    pixels = ctx.getImageData(0, 0, pw, ph).data;
+    pixelCache.set(image, pixels);
+  }
+  let scaledDepth = depthCache.get(depth);
+  if (!scaledDepth) {
+    scaledDepth = new Uint8Array(pw * ph);
+    for (let y = 0; y < ph; y++) {
+      const row = Math.min(depth.height - 1, Math.floor(((y + 0.5) * depth.height) / ph));
+      for (let x = 0; x < pw; x++) {
+        const col = Math.min(depth.width - 1, Math.floor(((x + 0.5) * depth.width) / pw));
+        scaledDepth[y * pw + x] = depth.data[row * depth.width + col];
+      }
+    }
+    depthCache.set(depth, scaledDepth);
+  }
 
   const sx = Math.max(0, Math.min(pw - 1, Math.round(xRatio * (pw - 1))));
   const sy = Math.max(0, Math.min(ph - 1, Math.round(yRatio * (ph - 1))));
   const stats = sampleSeedStats(pixels, pw, ph, sx, sy);
   const minPixels = Math.max(24, Math.floor(pw * ph * MIN_REGION_RATIO));
 
-  let grown = growWithThresholds(pixels, pw, ph, sx, sy, stats, 1);
+  let grown = growWithThresholds(pixels, pw, ph, sx, sy, stats, scaledDepth, 1);
   if (grown.count < minPixels) {
-    grown = growWithThresholds(pixels, pw, ph, sx, sy, stats, 1.35);
+    grown = growWithThresholds(pixels, pw, ph, sx, sy, stats, scaledDepth, 1.35);
   }
+  if (grown.count < minPixels || grown.count >= Math.floor(pw * ph * MAX_REGION_RATIO))
+    return null;
 
   const closed = closeMask(grown.mask, pw, ph);
   const finalMask = countMaskPixels(closed) > 0 ? closed : grown.mask;
   return {
     data: finalMask,
-    softData: softBlurMask(finalMask, pw, ph, 7),
+    softData: softBlurMask(finalMask, pw, ph, 2),
     width: pw,
     height: ph,
   };

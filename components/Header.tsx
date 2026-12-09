@@ -1,6 +1,6 @@
 "use client";
 
-import { DepthStatus } from "@/hooks/useDepth";
+import type { DepthStatus } from "@/hooks/useDepth";
 
 interface HeaderProps {
   status: DepthStatus;
@@ -8,11 +8,11 @@ interface HeaderProps {
 }
 
 const statusConfig: Record<DepthStatus, { text: string; color: string }> = {
-  idle: { text: "준비 중...", color: "text-zinc-500" },
-  loading_model: { text: "Depth 모델 로딩 중...", color: "text-amber-400" },
+  idle: { text: "사진 선택 대기", color: "text-zinc-400" },
+  loading_model: { text: "거리 분석 모델 준비 중...", color: "text-amber-400" },
   ready: { text: "AI 준비 완료", color: "text-emerald-400" },
   estimating: { text: "거리 계산 중...", color: "text-amber-400" },
-  error: { text: "모델 로드 실패", color: "text-red-400" },
+  error: { text: "거리 분석 실패", color: "text-red-400" },
 };
 
 // 밤하늘 로고 SVG

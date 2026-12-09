@@ -218,16 +218,30 @@ export function drawMaskOverlay(
 /**
  * 캔버스를 고화질 JPEG/PNG로 다운로드합니다.
  */
-export function downloadCanvas(
+export async function downloadCanvas(
   canvas: HTMLCanvasElement,
   filename = "bbn-result",
   format: "jpeg" | "png" = "jpeg",
   quality = 0.95
-): void {
+): Promise<void> {
   const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
-  const dataUrl = canvas.toDataURL(mimeType, quality);
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) resolve(result);
+        else reject(new Error("Canvas encoding failed"));
+      },
+      mimeType,
+      quality
+    );
+  });
+  const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
-  link.href = dataUrl;
+  link.href = url;
   link.download = `${filename}.${format}`;
-  link.click();
+  try {
+    link.click();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
 }

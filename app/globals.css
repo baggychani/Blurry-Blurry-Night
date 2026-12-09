@@ -23,34 +23,58 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* 슬라이더: 브라우저 기본 UI 완전 숨김 → BottomSheet에서 커스텀 트랙/썸 사용 */
-input[type="range"] {
+.editor-range {
   -webkit-appearance: none;
   appearance: none;
   background: transparent;
   cursor: pointer;
+  height: 2rem;
+  vertical-align: middle;
+  --slider-track: linear-gradient(
+    to right,
+    #bae6fd var(--slider-fill),
+    #3b4a61 var(--slider-fill)
+  );
 }
 
-input[type="range"]::-webkit-slider-track {
-  background: transparent;
-  height: 20px;
+.editor-range:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
-input[type="range"]::-webkit-slider-thumb {
+.editor-range:focus-visible {
+  outline: 2px solid #bae6fd;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.editor-range::-webkit-slider-runnable-track {
+  background: var(--slider-track);
+  height: 6px;
+  border-radius: 999px;
+}
+
+.editor-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 0;
-  height: 0;
+  margin-top: -6px;
+  width: 18px;
+  height: 18px;
+  border: 2px solid #111722;
+  border-radius: 100%;
+  background: #e0f2fe;
 }
 
-input[type="range"]::-moz-range-track {
-  background: transparent;
-  height: 20px;
+.editor-range::-moz-range-track {
+  background: var(--slider-track);
+  height: 6px;
+  border-radius: 999px;
 }
 
-input[type="range"]::-moz-range-thumb {
-  width: 0;
-  height: 0;
-  border: none;
-  background: transparent;
+.editor-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #111722;
+  border-radius: 100%;
+  background: #e0f2fe;
 }

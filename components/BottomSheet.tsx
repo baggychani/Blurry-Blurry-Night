@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import { useIsDesktopLayout } from "@/lib/deviceTier";
-import { motion, AnimatePresence } from "framer-motion";
+import type { ImageInferenceStatus } from "@/hooks/useImageInference";
 import FocusRangeSlider from "./FocusRangeSlider";
 
 interface BottomSheetProps {
@@ -13,6 +13,8 @@ interface BottomSheetProps {
   onNewImage: () => void;
   onDownload: () => void;
   isProcessing: boolean;
+  isSaving: boolean;
+  editingAvailable: boolean;
   maskMode: boolean;
   onMaskModeToggle: () => void;
   bokehShape: number;
@@ -21,91 +23,19 @@ interface BottomSheetProps {
   onFocusRangeChange: (range: [number, number]) => void;
   onFocusRangeCommit: (range: [number, number]) => void;
   histogramData: number[];
-  /** 켜면 사진 탭만 초점 변경, 비교 슬라이더는 블러 결과만 표시 */
   tapFocusMode: boolean;
   hasSubjectLock: boolean;
   onSubjectLockClear: () => void;
   onTapFocusModeToggle: () => void;
+  mattingAvailable: boolean;
+  mattingStatus: ImageInferenceStatus;
+  mattingProgress: number;
+  hasAutoMatte: boolean;
+  onAutoMatting: () => void;
 }
 
-const BLUR_MAX = 30;
-const FEATHER_MAX = 100;
-
-/** 접힘/펼침 모두 동일 — 새 사진·저장 버튼 공통 스타일 */
-const PRIMARY_BTN_NEW =
-  "flex items-center justify-center gap-2 rounded-xl min-h-[2.75rem] py-2 px-4 text-sm font-medium transition-all duration-150 active:scale-95 bg-zinc-800 hover:bg-zinc-700 text-white disabled:opacity-40 disabled:cursor-not-allowed";
-const PRIMARY_BTN_SAVE =
-  "flex items-center justify-center gap-2 rounded-xl min-h-[2.75rem] py-2 px-4 text-sm font-semibold transition-all duration-150 active:scale-95 bg-white hover:bg-zinc-100 text-black disabled:opacity-40 disabled:cursor-not-allowed";
-
-function PrimaryActionRow({
-  isProcessing,
-  maskMode,
-  onNewImage,
-  onDownload,
-}: {
-  isProcessing: boolean;
-  maskMode: boolean;
-  onNewImage: () => void;
-  onDownload: () => void;
-}) {
-  return (
-    <div className="grid grid-cols-2 gap-3">
-      <button
-        type="button"
-        onClick={onNewImage}
-        disabled={isProcessing}
-        className={PRIMARY_BTN_NEW}
-      >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          fill="none"
-          viewBox="0 0 24 24"
-          strokeWidth={2}
-          stroke="currentColor"
-          className="h-4 w-4 shrink-0"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5"
-          />
-        </svg>
-        새 사진
-      </button>
-      <button
-        type="button"
-        onClick={onDownload}
-        disabled={isProcessing || maskMode}
-        className={PRIMARY_BTN_SAVE}
-      >
-        {isProcessing ? (
-          <>
-            <span className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-black/30 border-t-black" />
-            처리 중...
-          </>
-        ) : (
-          <>
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              fill="none"
-              viewBox="0 0 24 24"
-              strokeWidth={2}
-              stroke="currentColor"
-              className="h-4 w-4 shrink-0"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M8.25 9.75 12 13.5m0 0 3.75-3.75M12 13.5V3"
-              />
-            </svg>
-            저장하기
-          </>
-        )}
-      </button>
-    </div>
-  );
-}
+const secondaryButton =
+  "min-h-10 rounded-lg border border-slate-700 bg-slate-800/65 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 disabled:opacity-50 aria-pressed:border-sky-400 aria-pressed:bg-sky-950 aria-pressed:text-sky-100";
 
 const BOKEH_SHAPES = [
   { id: 0, label: "원형" },
@@ -155,443 +85,206 @@ function BokehShapeGlyph({ shapeId }: { shapeId: number }) {
   }
 }
 
-function BokehShapeGrid({
-  bokehShape,
-  onBokehShapeChange,
-  isProcessing,
+function RangeControl({
+  label,
+  value,
+  max,
+  disabled,
+  onChange,
 }: {
-  bokehShape: number;
-  onBokehShapeChange: (shape: number) => void;
-  isProcessing: boolean;
+  label: string;
+  value: number;
+  max: number;
+  disabled: boolean;
+  onChange: (value: number) => void;
 }) {
   return (
-    <div className="grid grid-cols-4 gap-2">
-      {BOKEH_SHAPES.map((shape) => {
-        const selected = bokehShape === shape.id;
-        return (
-          <button
-            key={shape.id}
-            type="button"
-            aria-label={shape.label}
-            title={shape.label}
-            onClick={() => onBokehShapeChange(shape.id)}
-            disabled={isProcessing}
-            className={`
-              h-9 lg:h-10 rounded-xl border
-              flex items-center justify-center
-              transition-all duration-150 disabled:opacity-40
-              ${
-                selected
-                  ? "bg-white text-black border-white shadow-[0_0_14px_rgba(255,255,255,0.15)]"
-                  : "bg-zinc-800 text-zinc-400 border-zinc-700 hover:text-white hover:bg-zinc-700"
-              }
-            `}
-          >
-            <BokehShapeGlyph shapeId={shape.id} />
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-/** 패널 본문(보케·탭초점·초점범위·블러·경계) — 모바일 접힘/데스크톱 고정 패널에서 공유 */
-function PanelBody({
-  layout,
-  blurRadius,
-  onBlurChange,
-  focusFeather,
-  onFocusFeatherChange,
-  onNewImage,
-  onDownload,
-  isProcessing,
-  maskMode,
-  onMaskModeToggle,
-  bokehShape,
-  onBokehShapeChange,
-  focusRange,
-  onFocusRangeChange,
-  onFocusRangeCommit,
-  histogramData,
-  tapFocusMode,
-  hasSubjectLock,
-  onSubjectLockClear,
-  onTapFocusModeToggle,
-}: BottomSheetProps & { layout: "mobile" | "desktop" }) {
-  const [bokehOpen, setBokehOpen] = useState(false);
-
-  return (
-    <>
-      {/* 보케 모양 — PC는 항상 펼침(접힘·애니메이션 없음), 모바일만 헤더 클릭으로 접기/펼치기 */}
-      {layout === "desktop" ? (
-        <div className="mb-5">
-          <span className="mb-2 block text-[13px] font-medium leading-none text-zinc-400">
-            보케 모양
-          </span>
-          <BokehShapeGrid
-            bokehShape={bokehShape}
-            onBokehShapeChange={onBokehShapeChange}
-            isProcessing={isProcessing}
-          />
-        </div>
-      ) : (
-        <div className="mb-2">
-          <button
-            type="button"
-            onClick={() => setBokehOpen((v) => !v)}
-            disabled={isProcessing}
-            className="flex w-full items-center justify-between py-0.5 text-left disabled:opacity-40"
-          >
-            <div className="flex items-center gap-1.5">
-              <span className="text-zinc-400 text-xs font-medium leading-none">
-                보케 모양
-              </span>
-              {/* 현재 선택된 보케 미리보기 */}
-              <span className="text-zinc-500 flex items-center w-3.5 h-3.5">
-                <BokehShapeGlyph shapeId={bokehShape} />
-              </span>
-            </div>
-            <motion.svg
-              className="h-3.5 w-3.5 text-zinc-600"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              aria-hidden
-              animate={{ rotate: bokehOpen ? 0 : 180 }}
-              transition={{ type: "spring", stiffness: 300, damping: 25 }}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="m4.5 15.75 7.5-7.5 7.5 7.5"
-              />
-            </motion.svg>
-          </button>
-          <AnimatePresence initial={false}>
-            {bokehOpen && (
-              <motion.div
-                key="bokeh-open"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{
-                  type: "spring",
-                  stiffness: 300,
-                  damping: 30,
-                  mass: 0.8,
-                }}
-                style={{ overflow: "hidden" }}
-                className="pt-2"
-              >
-                <BokehShapeGrid
-                  bokehShape={bokehShape}
-                  onBokehShapeChange={onBokehShapeChange}
-                  isProcessing={isProcessing}
-                />
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      )}
-
-      {/* 초점 범위 */}
-      <div className="mb-1.5 lg:mb-6">
-        <div className="flex items-center justify-between mb-1.5 sm:mb-2.5">
-          <span className="text-white text-sm lg:text-[15px] font-medium">초점 범위</span>
-        </div>
-        <FocusRangeSlider
-          value={focusRange}
-          onChange={onFocusRangeChange}
-          onCommit={onFocusRangeCommit}
-          histogramData={histogramData}
-          disabled={isProcessing || tapFocusMode}
-        />
-      </div>
-
-      {/* 탭 초점 + 거리 맵 */}
-      <div className="grid grid-cols-2 gap-2 lg:gap-3 mb-3 lg:mb-5">
-        <button
-          type="button"
-          onClick={onTapFocusModeToggle}
-          disabled={isProcessing || maskMode}
-          title={tapFocusMode ? "탭 초점 끄기 (비교 슬라이더)" : "탭으로 초점 맞추기"}
-          className={`
-            min-h-[2.75rem] lg:min-h-[3rem] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2
-            text-[13px] font-medium rounded-xl py-2 px-2 sm:px-3 text-center leading-tight
-            transition-all duration-150 disabled:opacity-40
-            ${
-              tapFocusMode
-                ? "bg-sky-500/25 text-sky-200 border border-sky-500/50"
-                : "bg-zinc-800 text-zinc-400 border border-transparent hover:bg-zinc-700 hover:text-zinc-200"
-            }
-          `}
+    <label className="block">
+      <span className="flex items-center justify-between gap-2 text-sm font-medium text-slate-100">
+        {label}
+        <span
+          className="rounded-md bg-slate-800 px-2 py-0.5 text-xs tabular-nums text-slate-200"
+          aria-hidden
         >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-            strokeWidth={1.8}
-            stroke="currentColor"
-            className="w-4 h-4 shrink-0"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M15.042 21.672 13.684 16.6m0 0-2.51 2.225.569-9.47 5.227 7.917-3.286-.672ZM12 2.25V4.5m5.834.166-1.591 1.591M20.25 10.5H18M7.757 14.743l-1.59 1.59M6 10.5H3.75m4.007-4.243-1.59-1.59"
-            />
-          </svg>
-          <span className="hidden sm:inline">
-            {tapFocusMode ? "탭 초점 끄기" : "탭으로 초점 맞추기"}
-          </span>
-          <span className="sm:hidden">{tapFocusMode ? "탭 초점 끄기" : "탭 초점"}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onMaskModeToggle}
-          disabled={isProcessing}
-          title={maskMode ? "거리 맵 확인 종료" : "거리 맵 확인"}
-          className={`
-            min-h-[2.75rem] lg:min-h-[3rem] flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2
-            text-[13px] font-medium rounded-xl py-2 px-2 sm:px-3 text-center leading-tight
-            transition-all duration-150 disabled:opacity-40
-            ${
-              maskMode
-                ? "bg-red-500/20 text-red-300 border border-red-500/40"
-                : "bg-zinc-800 text-zinc-400 border border-transparent hover:bg-zinc-700 hover:text-zinc-200"
-            }
-          `}
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-            strokeWidth={1.8}
-            stroke="currentColor"
-            className="w-4 h-4 shrink-0"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178Z"
-            />
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
-            />
-          </svg>
-          <span className="hidden sm:inline">
-            {maskMode ? "거리 맵 종료" : "거리 맵 확인"}
-          </span>
-          <span className="sm:hidden">{maskMode ? "맵 끄기" : "거리 맵"}</span>
-        </button>
-      </div>
-      {tapFocusMode && (
-        <p className="text-zinc-500 text-xs mb-2 text-center -mt-1">
-          사진을 탭하면 그 위치에 초점이 맞습니다
-        </p>
-      )}
-
-      {hasSubjectLock && (
-        <button
-          type="button"
-          onClick={onSubjectLockClear}
-          disabled={isProcessing || maskMode}
-          className="mb-3 lg:mb-5 flex min-h-[2.5rem] w-full items-center justify-center gap-2 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-[13px] font-medium text-sky-100 transition-all duration-150 hover:bg-sky-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <svg
-            xmlns="http://www.w3.org/2000/svg"
-            fill="none"
-            viewBox="0 0 24 24"
-            strokeWidth={1.8}
-            stroke="currentColor"
-            className="h-4 w-4 shrink-0"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
-          </svg>
-          피사체 잠금 해제
-        </button>
-      )}
-
-      {/* 블러 강도 슬라이더 — 건드리지 않음 */}
-      <div className="mb-3 lg:mb-6">
-        <div className="mb-2">
-          <span className="text-white text-sm lg:text-[15px] font-medium">
-            배경 블러 강도
-          </span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <svg
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            className="w-3.5 h-3.5 text-zinc-500 flex-shrink-0"
-          >
-            <circle cx="12" cy="12" r="7" />
-          </svg>
-
-          <div className="relative flex-1 h-5 flex items-center">
-            <div className="absolute left-0 right-0 h-1.5 rounded-full bg-zinc-600" />
-            <div
-              className="absolute left-0 h-1.5 rounded-full bg-white"
-              style={{ width: `${(blurRadius / BLUR_MAX) * 100}%` }}
-            />
-            <input
-              type="range"
-              min={0}
-              max={BLUR_MAX}
-              step={1}
-              value={blurRadius}
-              onChange={(e) => onBlurChange(Number(e.target.value))}
-              className="absolute inset-0 w-full opacity-0 cursor-pointer h-full"
-            />
-            <div
-              className="absolute w-5 h-5 rounded-full bg-white shadow-md border border-zinc-200 -translate-x-1/2 pointer-events-none"
-              style={{ left: `${(blurRadius / BLUR_MAX) * 100}%` }}
-            />
-          </div>
-
-          <div className="flex-shrink-0 w-4 h-4 flex items-center justify-center">
-            <div
-              className="w-3.5 h-3.5 rounded-full bg-zinc-400"
-              style={{ filter: "blur(2px)" }}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="mb-3 lg:mb-7">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-white text-sm lg:text-[15px] font-medium">
-            경계 부드러움
-          </span>
-          <span className="text-zinc-500 text-xs tabular-nums">{focusFeather}%</span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="h-4 w-4 shrink-0 rounded-sm border border-zinc-500" />
-          <div className="relative flex-1 h-5 flex items-center">
-            <div className="absolute left-0 right-0 h-1.5 rounded-full bg-zinc-600" />
-            <div
-              className="absolute left-0 h-1.5 rounded-full bg-sky-300"
-              style={{ width: `${(focusFeather / FEATHER_MAX) * 100}%` }}
-            />
-            <input
-              type="range"
-              min={0}
-              max={FEATHER_MAX}
-              step={1}
-              value={focusFeather}
-              onChange={(e) => onFocusFeatherChange(Number(e.target.value))}
-              className="absolute inset-0 w-full opacity-0 cursor-pointer h-full"
-            />
-            <div
-              className="absolute w-5 h-5 rounded-full bg-sky-100 shadow-md border border-sky-200 -translate-x-1/2 pointer-events-none"
-              style={{ left: `${(focusFeather / FEATHER_MAX) * 100}%` }}
-            />
-          </div>
-          <div className="h-4 w-4 shrink-0 rounded-full border border-sky-300 bg-sky-300/20" />
-        </div>
-      </div>
-      <PrimaryActionRow
-        isProcessing={isProcessing}
-        maskMode={maskMode}
-        onNewImage={onNewImage}
-        onDownload={onDownload}
+          {value}
+        </span>
+      </span>
+      <input
+        className="editor-range mt-1 w-full"
+        style={{ "--slider-fill": `${(value / max) * 100}%` } as CSSProperties}
+        type="range"
+        min={0}
+        max={max}
+        step={1}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(Number(event.target.value))}
       />
-    </>
+    </label>
   );
 }
 
 export default function BottomSheet(props: BottomSheetProps) {
-  const { isProcessing, maskMode, onNewImage, onDownload } = props;
+  const controlsId = useId();
   const [panelOpen, setPanelOpen] = useState(true);
   const isDesktop = useIsDesktopLayout();
-
-  // PC 고정 사이드바는 "아래서 슬라이드업" 같은 마운트 연출이 공간적으로 안 맞아서 생략.
-  const mobileMountAnimation = {
-    initial: { y: "100%", opacity: 0 },
-    animate: { y: 0, opacity: 1 },
-    exit: { y: "100%", opacity: 0 },
-    transition: { type: "spring" as const, stiffness: 300, damping: 30, mass: 0.8 },
-  };
+  const expanded = isDesktop || panelOpen;
+  const disabled = props.isProcessing || !props.editingAvailable;
+  const mattingBusy =
+    props.mattingStatus === "loading_model" || props.mattingStatus === "estimating";
+  const mattingLabel = {
+    idle: "피사체 자동 감지",
+    loading_model: `모델 다운로드 중 (${props.mattingProgress}%)`,
+    estimating: "피사체 감지 중…",
+    ready: props.hasAutoMatte ? "피사체 감지 완료" : "피사체 자동 감지",
+    error: "피사체 감지 다시 시도",
+  }[props.mattingStatus];
 
   return (
-    <motion.div
-      {...(isDesktop ? {} : mobileMountAnimation)}
-      className="flex-shrink-0 w-full max-w-3xl mx-auto bg-zinc-900 border border-b-0 border-zinc-800 rounded-t-3xl px-4 sm:px-5 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:m-0 lg:w-[380px] lg:max-w-none lg:overflow-y-auto lg:rounded-2xl lg:border-b lg:px-5 lg:pb-6 lg:pt-4"
+    <aside
+      aria-label="사진 편집"
+      className="mx-auto flex w-full max-w-3xl shrink-0 flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-[#111722] pb-[env(safe-area-inset-bottom)] lg:mx-0 lg:w-[344px] lg:max-w-none lg:rounded-2xl"
     >
-      {/* 모바일 전용: 접기/펼치기 — 데스크톱은 항상 펼침(접기 UI 없음) */}
-      <div className="lg:hidden">
-        <div className="flex justify-center py-1">
-          <button
-            type="button"
-            aria-expanded={panelOpen}
-            aria-label={panelOpen ? "편집 패널 접기" : "편집 패널 펼치기"}
-            onClick={() => setPanelOpen((v) => !v)}
-            className="flex h-7 w-10 items-center justify-center text-zinc-500 transition-colors hover:text-zinc-200 active:scale-95"
-          >
-            <motion.svg
-              className="h-4 w-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              aria-hidden
-              animate={{ rotate: panelOpen ? 0 : 180 }}
-              transition={{ type: "spring", stiffness: 300, damping: 25 }}
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="m4.5 15.75 7.5-7.5 7.5 7.5"
-              />
-            </motion.svg>
-          </button>
-        </div>
-
-        <AnimatePresence initial={false}>
-          {!panelOpen && (
-            <motion.div
-              key="collapsed"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ type: "spring", stiffness: 300, damping: 30, mass: 0.8 }}
-              style={{ overflow: "hidden" }}
-              className="mb-1"
-            >
-              <PrimaryActionRow
-                isProcessing={isProcessing}
-                maskMode={maskMode}
-                onNewImage={onNewImage}
-                onDownload={onDownload}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence initial={false}>
-          {panelOpen && (
-            <motion.div
-              key="expanded"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={{ opacity: 0, height: 0 }}
-              transition={{ type: "spring", stiffness: 300, damping: 30, mass: 0.8 }}
-              style={{ overflow: "hidden" }}
-            >
-              <PanelBody {...props} layout="mobile" />
-            </motion.div>
-          )}
-        </AnimatePresence>
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-2.5 lg:px-5 lg:py-4">
+        <h2 className="text-sm font-semibold text-slate-100 lg:text-base">사진 편집</h2>
+        <button
+          type="button"
+          className="min-h-8 rounded-md px-2 text-sm font-medium text-slate-300 focus-visible:outline focus-visible:outline-sky-300 lg:hidden"
+          aria-expanded={panelOpen}
+          aria-controls={controlsId}
+          onClick={() => setPanelOpen((open) => !open)}
+        >
+          {panelOpen ? "접기" : "펼치기"}
+        </button>
       </div>
+      <div
+        id={controlsId}
+        hidden={!expanded}
+        className="min-h-0 max-h-[38dvh] flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 lg:max-h-none lg:space-y-5 lg:px-5 lg:py-5"
+      >
+        <RangeControl
+          label="블러 강도"
+          value={props.blurRadius}
+          max={30}
+          disabled={disabled || props.maskMode}
+          onChange={props.onBlurChange}
+        />
 
-      {/* 데스크톱 전용: 접기 없이 항상 펼쳐진 고정 패널 */}
-      <div className="hidden lg:block">
-        <PanelBody {...props} layout="desktop" />
+        <section aria-label="초점">
+          <p className="mb-2 text-sm font-medium text-slate-100">초점 범위</p>
+          <FocusRangeSlider
+            value={props.focusRange}
+            onChange={props.onFocusRangeChange}
+            onCommit={props.onFocusRangeCommit}
+            histogramData={props.histogramData}
+            disabled={disabled}
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={secondaryButton}
+              disabled={disabled || props.maskMode}
+              aria-pressed={props.tapFocusMode}
+              onClick={props.onTapFocusModeToggle}
+            >
+              피사체 선택
+            </button>
+            {props.hasSubjectLock && (
+              <button
+                type="button"
+                className={secondaryButton}
+                disabled={disabled || props.maskMode}
+                onClick={props.onSubjectLockClear}
+              >
+                잠금 해제
+              </button>
+            )}
+          </div>
+        </section>
+
+        <details className="group border-t border-slate-800 pt-2">
+          <summary className="min-h-10 cursor-pointer rounded-md py-2 text-sm font-medium text-slate-200 focus-visible:outline focus-visible:outline-sky-300">
+            추가 조정
+          </summary>
+          <div className="space-y-4 pb-1 pt-2">
+            <RangeControl
+              label="경계 부드러움"
+              value={props.focusFeather}
+              max={100}
+              disabled={disabled || props.maskMode}
+              onChange={props.onFocusFeatherChange}
+            />
+            <fieldset disabled={disabled || props.maskMode}>
+              <legend className="mb-2 text-sm font-medium text-slate-100">
+                보케 모양
+              </legend>
+              <div className="grid grid-cols-4 gap-1.5">
+                {BOKEH_SHAPES.map((shape) => (
+                  <button
+                    key={shape.id}
+                    type="button"
+                    aria-pressed={props.bokehShape === shape.id}
+                    className={`${secondaryButton} flex min-w-0 flex-col items-center gap-1 px-1 text-xs`}
+                    onClick={() => props.onBokehShapeChange(shape.id)}
+                  >
+                    <BokehShapeGlyph shapeId={shape.id} />
+                    {shape.label}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={secondaryButton}
+                aria-pressed={props.maskMode}
+                disabled={disabled}
+                onClick={props.onMaskModeToggle}
+              >
+                {props.maskMode ? "결과로 돌아가기" : "거리 맵"}
+              </button>
+              {props.mattingAvailable && (
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  onClick={props.onAutoMatting}
+                  disabled={props.maskMode || mattingBusy || props.hasAutoMatte}
+                  aria-busy={mattingBusy}
+                >
+                  {mattingLabel}
+                </button>
+              )}
+            </div>
+            {props.mattingAvailable && props.mattingStatus === "idle" && (
+              <p className="text-xs text-slate-300">
+                자동 감지는 처음 실행할 때 모델 약 115MB를 다운로드합니다.
+              </p>
+            )}
+            {props.mattingAvailable && props.mattingStatus === "error" && (
+              <p role="alert" className="text-xs text-rose-300">
+                자동 감지에 실패했습니다. 사진에서 직접 피사체를 선택할 수 있습니다.
+              </p>
+            )}
+          </div>
+        </details>
       </div>
-    </motion.div>
+      <div className="grid shrink-0 grid-cols-[1fr_1.35fr] gap-2 border-t border-slate-800 bg-[#111722] px-4 py-2.5 lg:mt-auto lg:px-5 lg:py-4">
+        <button type="button" className={secondaryButton} onClick={props.onNewImage}>
+          새 사진
+        </button>
+        <button
+          type="button"
+          onClick={props.onDownload}
+          disabled={props.isProcessing || props.isSaving || props.maskMode}
+          className="min-h-10 rounded-lg bg-sky-200 px-3 font-semibold text-slate-950 hover:bg-sky-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50"
+        >
+          {props.isSaving
+            ? "저장 중…"
+            : props.editingAvailable
+              ? "JPEG 저장"
+              : "원본 JPEG 저장"}
+        </button>
+      </div>
+    </aside>
   );
 }
