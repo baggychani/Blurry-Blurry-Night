@@ -23,14 +23,11 @@ export interface CompositeOptions {
   blurInteractive?: boolean;
   maxOutputEdge?: number;
   focusFeather?: number;
-  /** 탭/드래그로 선택된 피사체 마스크(수동) 또는 자동 매팅 결과 */
-  subjectMask?: SubjectMask | null;
   /**
-   * subjectMask의 출처. "manual"(사용자가 직접 탭/드래그로 지정)이면 깊이와 무관하게
-   * 무조건 선명 유지. "auto"(자동 매팅, 기본값)면 초점 범위 밖에서는 보호를 걷어내
-   * depth 판단이 최종 결정권을 갖는다 — 배경의 피사체 같은 물체/사람이 잘못 선명해지는 걸 방지.
+   * 피사체 마스크(자동 선택 또는 사용자가 고른 것). 있으면 피사체만 선명하게 남기고
+   * 나머지는 깊이가 피사체와 비슷해도 흐린다.
    */
-  subjectMaskIsManual?: boolean;
+  subjectMask?: SubjectMask | null;
 }
 
 const MAX_WEBGL_INPUT_EDGE = 1024;
@@ -79,14 +76,19 @@ function getCanvasCacheId(canvas: HTMLCanvasElement | null): number {
   return id;
 }
 
+/** 저장용 원본 크기 캔버스는 수십 MB라 캐시하지 않는다. */
+const MAX_CACHED_MASK_PIXELS = 2048 * 2048;
+
 function getCachedMaskCanvas(
   cache: WeakMap<SubjectMask, Map<string, HTMLCanvasElement>>,
   mask: SubjectMask,
   targetW: number,
   targetH: number,
-  factory: () => HTMLCanvasElement
+  factory: () => HTMLCanvasElement,
+  variant = ""
 ): HTMLCanvasElement {
-  const key = `${targetW}x${targetH}`;
+  if (targetW * targetH > MAX_CACHED_MASK_PIXELS) return factory();
+  const key = `${targetW}x${targetH}${variant}`;
   let bySize = cache.get(mask);
   if (!bySize) {
     bySize = new Map();
@@ -797,12 +799,121 @@ function getOrComputeJBU(
   return highRes;
 }
 
+/**
+ * 피사체가 정해져 있을 때 피사체 밖을 얼마나 흐릴지(초점 범위 밖 거리와 같은 단위).
+ * - 피사체에서 떨어진 곳은 깊이가 피사체와 같아도 최소한 이만큼은 흐린다.
+ *   (깊이 추정이 사람 바로 뒤 나무를 사람과 같은 거리로 보는 경우)
+ * - 피사체 바로 옆이면서 깊이도 같으면 윤곽이 놓친 머리카락·손일 수 있어 흐리지 않는다.
+ * - 피사체보다 확실히 뒤에 있으면 가까워도 흐린다.
+ */
+const SUBJECT_BACKGROUND_GLSL = `
+  const float SUBJECT_BACKGROUND_FLOOR = 0.05;
+  const float SUBJECT_DEPTH_TOLERANCE = 0.04;
+  const float SUBJECT_BACKGROUND_GAIN = 2.0;
+
+  uniform sampler2D u_subjectMask;
+  uniform sampler2D u_subjectNear;
+  uniform bool u_hasSubject;
+
+  float subjectAt(vec2 uv) {
+    return u_hasSubject ? texture2D(u_subjectMask, uv).r : 0.0;
+  }
+
+  float subjectBackground(float depth, vec2 uv, float subject, vec2 focusRange) {
+    if (!u_hasSubject) return 0.0;
+    float near = texture2D(u_subjectNear, uv).r;
+    float center = 0.5 * (focusRange.x + focusRange.y);
+    float behind =
+      max(center - depth - SUBJECT_DEPTH_TOLERANCE, 0.0) * SUBJECT_BACKGROUND_GAIN;
+    return max(SUBJECT_BACKGROUND_FLOOR * (1.0 - near), behind) * (1.0 - subject);
+  }
+`;
+
+/** 피사체에서 이 거리(긴 변 대비) 안쪽은 깊이가 같으면 흐리지 않는다. */
+const SUBJECT_NEAR_RADIUS = 0.05;
+const SUBJECT_NEAR_GRID = 192;
+const subjectNearCanvasCache = new WeakMap<SubjectMask, HTMLCanvasElement>();
+
+/** 피사체 바로 옆일수록 밝은(1) 저해상도 근접도 맵. 셰이더가 선형 보간해 읽는다. */
+function buildSubjectNearCanvas(mask: SubjectMask): HTMLCanvasElement {
+  const cached = subjectNearCanvasCache.get(mask);
+  if (cached) return cached;
+  const scale = SUBJECT_NEAR_GRID / Math.max(mask.width, mask.height);
+  const w = Math.max(1, Math.round(mask.width * scale));
+  const h = Math.max(1, Math.round(mask.height * scale));
+  const distance = new Float32Array(w * h).fill(1e9);
+  for (let y = 0; y < mask.height; y++) {
+    const row = Math.min(h - 1, Math.floor(y * scale)) * w;
+    for (let x = 0; x < mask.width; x++) {
+      if (mask.data[y * mask.width + x]) distance[row + Math.min(w - 1, Math.floor(x * scale))] = 0;
+    }
+  }
+  const diagonal = Math.SQRT2;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      let d = distance[i];
+      if (x > 0) d = Math.min(d, distance[i - 1] + 1);
+      if (y > 0) {
+        d = Math.min(d, distance[i - w] + 1);
+        if (x > 0) d = Math.min(d, distance[i - w - 1] + diagonal);
+        if (x < w - 1) d = Math.min(d, distance[i - w + 1] + diagonal);
+      }
+      distance[i] = d;
+    }
+  }
+  for (let y = h - 1; y >= 0; y--) {
+    for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x;
+      let d = distance[i];
+      if (x < w - 1) d = Math.min(d, distance[i + 1] + 1);
+      if (y < h - 1) {
+        d = Math.min(d, distance[i + w] + 1);
+        if (x < w - 1) d = Math.min(d, distance[i + w + 1] + diagonal);
+        if (x > 0) d = Math.min(d, distance[i + w - 1] + diagonal);
+      }
+      distance[i] = d;
+    }
+  }
+
+  const radius = SUBJECT_NEAR_RADIUS * Math.max(w, h);
+  const canvas = makeCanvas(w, h);
+  const ctx = canvas.getContext("2d")!;
+  const image = ctx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    const t = Math.min(1, distance[i] / radius);
+    const near = 1 - t * t * (3 - 2 * t);
+    const value = Math.round(near * 255);
+    image.data[i * 4] = value;
+    image.data[i * 4 + 1] = value;
+    image.data[i * 4 + 2] = value;
+    image.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  subjectNearCanvasCache.set(mask, canvas);
+  return canvas;
+}
+
+type SubjectTextures = { mask: HTMLCanvasElement; near: HTMLCanvasElement };
+
+function bindSubjectTextures(pass: WebGLPass, subject: SubjectTextures | null) {
+  const { gl, program } = pass;
+  if (subject) {
+    bindSourceTexture(pass, "subject", 2, subject.mask);
+    bindSourceTexture(pass, "subjectNear", 3, subject.near);
+  }
+  gl.uniform1i(gl.getUniformLocation(program, "u_subjectMask"), subject ? 2 : 0);
+  gl.uniform1i(gl.getUniformLocation(program, "u_subjectNear"), subject ? 3 : 0);
+  gl.uniform1i(gl.getUniformLocation(program, "u_hasSubject"), subject ? 1 : 0);
+}
+
 const ALPHA_MASK_FRAGMENT_SOURCE = `
   precision highp float;
 
   uniform sampler2D u_depthMap;
   uniform vec2 u_focusRange;
   uniform float u_edgeZone;
+  ${SUBJECT_BACKGROUND_GLSL}
 
   varying vec2 v_texCoord;
 
@@ -811,6 +922,10 @@ const ALPHA_MASK_FRAGMENT_SOURCE = `
     float distToFocus = max(u_focusRange.x - depth, depth - u_focusRange.y);
     distToFocus = max(distToFocus, 0.0);
     float alpha = smoothstep(0.0, max(u_edgeZone, 0.001), distToFocus);
+    // 피사체 밖으로 정한 흐림은 원본과 섞지 않고 바로 블러 결과를 쓴다.
+    float background =
+      subjectBackground(depth, v_texCoord, subjectAt(v_texCoord), u_focusRange);
+    alpha = max(alpha, smoothstep(0.0, SUBJECT_BACKGROUND_FLOOR * 0.5, background));
     gl_FragColor = vec4(1.0, 1.0, 1.0, alpha);
   }
 `;
@@ -822,14 +937,15 @@ const ALPHA_MASK_FRAGMENT_SOURCE = `
 function renderBlurAlphaMaskWebGL(
   depthCanvas: HTMLCanvasElement,
   focusRange: [number, number],
-  edgeZone: number
+  edgeZone: number,
+  subject: SubjectTextures | null
 ): HTMLCanvasElement {
-  const cacheKey = `${focusRange[0]}|${focusRange[1]}|${edgeZone.toFixed(4)}`;
+  const cacheKey = `${focusRange[0]}|${focusRange[1]}|${edgeZone.toFixed(4)}|${getCanvasCacheId(subject?.mask ?? null)}`;
   let byParams = alphaMaskCache.get(depthCanvas);
   const cached = byParams?.get(cacheKey);
   if (cached) return cached;
 
-  const result = computeBlurAlphaMaskWebGL(depthCanvas, focusRange, edgeZone);
+  const result = computeBlurAlphaMaskWebGL(depthCanvas, focusRange, edgeZone, subject);
 
   if (!byParams) {
     byParams = new Map();
@@ -843,7 +959,8 @@ function renderBlurAlphaMaskWebGL(
 function computeBlurAlphaMaskWebGL(
   depthCanvas: HTMLCanvasElement,
   focusRange: [number, number],
-  edgeZone: number
+  edgeZone: number,
+  subject: SubjectTextures | null
 ): HTMLCanvasElement {
   const W = depthCanvas.width;
   const H = depthCanvas.height;
@@ -908,6 +1025,7 @@ function computeBlurAlphaMaskWebGL(
   gl.uniform1i(depthLocation, 0);
   gl.uniform2f(focusRangeLocation, dFar, dNear);
   gl.uniform1f(edgeZoneLocation, safeEdgeZone);
+  bindSubjectTextures(pass, subject);
 
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
@@ -929,8 +1047,6 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
 
     uniform sampler2D u_image;
     uniform sampler2D u_depthMap;
-    uniform sampler2D u_subjectMask;
-    uniform bool u_protectSubject;
     uniform vec2 u_resolution;
     uniform float u_blurRadius;
     uniform float u_threshold;
@@ -938,11 +1054,16 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
     uniform int u_shape;
 
     varying vec2 v_texCoord;
+    ${SUBJECT_BACKGROUND_GLSL}
 
-    float blurDisk(float depth) {
-      float distance = max(u_focusRange.x - depth, depth - u_focusRange.y);
+    float focusDistance(float depth, vec2 uv, float subject) {
+      float distance = max(max(u_focusRange.x - depth, depth - u_focusRange.y), 0.0);
+      return max(distance, subjectBackground(depth, uv, subject, u_focusRange));
+    }
+
+    float blurDisk(float depth, vec2 uv, float subject) {
       float span = max(0.25, max(u_focusRange.x, 1.0 - u_focusRange.y));
-      return sqrt(clamp(distance / span, 0.0, 1.0)) * u_blurRadius;
+      return sqrt(clamp(focusDistance(depth, uv, subject) / span, 0.0, 1.0)) * u_blurRadius;
     }
 
     float sdHexagon(vec2 p) {
@@ -974,8 +1095,9 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
       return length(p) <= 1.0;
     }
 
-    bool inFocusDepth(float depth) {
-      return depth >= u_focusRange.x && depth <= u_focusRange.y;
+    bool inFocusAt(vec2 uv) {
+      vec2 p = clamp(uv, vec2(0.0), vec2(1.0));
+      return focusDistance(texture2D(u_depthMap, p).r, p, subjectAt(p)) <= 0.0;
     }
 
     vec3 toLinear(vec3 srgb) {
@@ -995,20 +1117,20 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
       vec3  centerColor = toLinear(centerSrgb);
       float centerLuma  = dot(centerColor, vec3(0.299, 0.587, 0.114));
 
-      float effectiveBlur = blurDisk(centerDepth);
+      float centerSubject = subjectAt(v_texCoord);
+      float effectiveBlur = blurDisk(centerDepth, v_texCoord, centerSubject);
       if (effectiveBlur < 0.55) {
         gl_FragColor = vec4(centerSrgb, 1.0);
         return;
       }
-      float centerSubject = u_protectSubject ? texture2D(u_subjectMask, v_texCoord).r : 0.0;
 
       {
         vec2 texel = 1.0 / u_resolution;
         bool neighborInFocus =
-          inFocusDepth(texture2D(u_depthMap, clamp(v_texCoord + vec2(texel.x, 0.0), vec2(0.0), vec2(1.0))).r) ||
-          inFocusDepth(texture2D(u_depthMap, clamp(v_texCoord - vec2(texel.x, 0.0), vec2(0.0), vec2(1.0))).r) ||
-          inFocusDepth(texture2D(u_depthMap, clamp(v_texCoord + vec2(0.0, texel.y), vec2(0.0), vec2(1.0))).r) ||
-          inFocusDepth(texture2D(u_depthMap, clamp(v_texCoord - vec2(0.0, texel.y), vec2(0.0), vec2(1.0))).r);
+          inFocusAt(v_texCoord + vec2(texel.x, 0.0)) ||
+          inFocusAt(v_texCoord - vec2(texel.x, 0.0)) ||
+          inFocusAt(v_texCoord + vec2(0.0, texel.y)) ||
+          inFocusAt(v_texCoord - vec2(0.0, texel.y));
         if (neighborInFocus) {
           effectiveBlur *= 0.5;
         }
@@ -1049,7 +1171,8 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
         vec3 sB = texture2D(u_image, clamp(sampleCoord - caDir, vec2(0.0), vec2(1.0))).rgb;
         vec3 sampleColor = toLinear(vec3(sR.r, sG.g, sB.b));
         float sampleDepth = texture2D(u_depthMap, sampleCoord).r;
-        float sampleDiskPx = max(0.75, blurDisk(sampleDepth));
+        float sampleSubject = subjectAt(sampleCoord);
+        float sampleDiskPx = max(0.75, blurDisk(sampleDepth, sampleCoord, sampleSubject));
         float gatherW = 1.0 - smoothstep(sampleDiskPx, sampleDiskPx + GATHER_SOFT_PX, distPx);
 
         float sampleLuma = dot(sampleColor, vec3(0.299, 0.587, 0.114));
@@ -1070,10 +1193,8 @@ function buildLensBlurFragmentSource(sampleCount: number): string {
           ONFOCAL_OCCLUDE_EPS + ONFOCAL_OCCLUDE_SOFT_RAMP,
           dd
         );
-        if (u_protectSubject) {
-          float sampleSubject = texture2D(u_subjectMask, sampleCoord).r;
-          onFocalOcc *= 1.0 - smoothstep(0.1, 0.65, sampleSubject - centerSubject);
-        }
+        // 피사체 색이 주변 배경 블러로 번지지 않게 한다.
+        onFocalOcc *= 1.0 - smoothstep(0.1, 0.65, sampleSubject - centerSubject);
         float rim = smoothstep(0.52, 0.94, length(shapePoint));
         float shapeWeight = mix(0.7, 1.3, rim);
         float weight = bokehWeight * edgeWeight * gatherW * onFocalOcc * shapeWeight;
@@ -1100,10 +1221,10 @@ function renderLensBlurWebGL(
   depthHeight: number,
   bokehShape: number,
   focusRange: [number, number],
-  maskCanvas: HTMLCanvasElement | null,
-  sampleCount: number,
-  protectSubject: boolean
+  subject: SubjectTextures | null,
+  sampleCount: number
 ): HTMLCanvasElement {
+  const maskCanvas = subject?.mask ?? null;
   const cacheKey = [
     sourceCanvas.width,
     sourceCanvas.height,
@@ -1113,7 +1234,6 @@ function renderLensBlurWebGL(
     focusRange[1],
     getCanvasCacheId(maskCanvas),
     sampleCount,
-    protectSubject,
   ].join("|");
   let byParams = lensBlurCache.get(depthData);
   const cached = byParams?.get(cacheKey);
@@ -1156,7 +1276,6 @@ function renderLensBlurWebGL(
     maskCanvas
   );
   bindSourceTexture(pass, "depth", 1, depthCanvas);
-  if (maskCanvas && protectSubject) bindSourceTexture(pass, "subject", 2, maskCanvas);
 
   const imageLocation = gl.getUniformLocation(program, "u_image");
   const depthLocation = gl.getUniformLocation(program, "u_depthMap");
@@ -1168,14 +1287,7 @@ function renderLensBlurWebGL(
 
   gl.uniform1i(imageLocation, 0);
   gl.uniform1i(depthLocation, 1);
-  gl.uniform1i(
-    gl.getUniformLocation(program, "u_subjectMask"),
-    maskCanvas && protectSubject ? 2 : 0
-  );
-  gl.uniform1i(
-    gl.getUniformLocation(program, "u_protectSubject"),
-    maskCanvas && protectSubject ? 1 : 0
-  );
+  bindSubjectTextures(pass, subject);
   gl.uniform2f(resolutionLocation, W, H);
   gl.uniform1f(blurRadiusLocation, blurRadius);
   gl.uniform1f(thresholdLocation, 0.6);
@@ -1213,7 +1325,6 @@ export function compositeBlur(
     maxOutputEdge,
     focusFeather = 40,
     subjectMask = null,
-    subjectMaskIsManual = false,
   } = options;
 
   const { width: W, height: H } = getImageSize(image, maxOutputEdge);
@@ -1243,6 +1354,10 @@ export function compositeBlur(
   const jbuMaskCanvas = subjectMask
     ? buildMaskTextureCanvas(subjectMask, downscaledCanvas.width, downscaledCanvas.height)
     : null;
+  const subjectTextures =
+    subjectMask && jbuMaskCanvas
+      ? { mask: jbuMaskCanvas, near: buildSubjectNearCanvas(subjectMask) }
+      : null;
 
   let lensBlurCanvas: HTMLCanvasElement;
   try {
@@ -1254,9 +1369,8 @@ export function compositeBlur(
       depthHeight,
       bokehShape,
       focusRange,
-      jbuMaskCanvas,
-      lensBlurSamples,
-      subjectMaskIsManual
+      subjectTextures,
+      lensBlurSamples
     );
   } catch {
     lensBlurCanvas = makeCanvas(downscaledCanvas.width, downscaledCanvas.height);
@@ -1276,30 +1390,19 @@ export function compositeBlur(
   const blurMask = renderBlurAlphaMaskWebGL(
     getOrComputeJBU(depthData, depthWidth, depthHeight, downscaledCanvas, jbuMaskCanvas),
     focusRange,
-    edgeZone
+    edgeZone,
+    subjectTextures
   );
   blurCtx.globalCompositeOperation = "destination-in";
   blurCtx.drawImage(blurMask, 0, 0, W, H);
-  blurCtx.globalCompositeOperation = "source-over";
   if (subjectMask) {
-    let subjectLockCanvas = buildSubjectLockCanvas(subjectMask, W, H);
-
-    if (!subjectMaskIsManual) {
-      // 자동 매팅: blurMask(초점 범위 밖일수록 알파가 큼)만큼 보호를 걷어낸다.
-      // 결과 = subjectLock 알파 * (1 - blurMask 알파/255) — 초점 범위 밖이면 보호가 0으로 사라짐.
-      const gated = makeCanvas(W, H);
-      const gatedCtx = gated.getContext("2d")!;
-      gatedCtx.drawImage(subjectLockCanvas, 0, 0);
-      gatedCtx.globalCompositeOperation = "destination-out";
-      gatedCtx.drawImage(blurMask, 0, 0, W, H);
-      gatedCtx.globalCompositeOperation = "source-over";
-      subjectLockCanvas = gated;
-    }
-
+    // 피사체 영역은 원본으로 남긴다. 경계 부드러움은 피사체 경계를 얼마나 풀지 정한다.
+    const featherPx =
+      (Math.max(0, Math.min(100, focusFeather)) / 100) * Math.max(W, H) * 0.0035;
     blurCtx.globalCompositeOperation = "destination-out";
-    blurCtx.drawImage(subjectLockCanvas, 0, 0, W, H);
-    blurCtx.globalCompositeOperation = "source-over";
+    blurCtx.drawImage(buildSubjectLockCanvas(subjectMask, W, H, featherPx), 0, 0, W, H);
   }
+  blurCtx.globalCompositeOperation = "source-over";
 
   ctx.drawImage(blurLayer, 0, 0);
 }
@@ -1341,8 +1444,10 @@ function buildMaskTextureCanvas(
 function buildSubjectLockCanvas(
   mask: SubjectMask,
   targetW: number,
-  targetH: number
+  targetH: number,
+  featherPx = 0
 ): HTMLCanvasElement {
+  const feather = Math.round(featherPx * 2) / 2;
   return getCachedMaskCanvas(subjectLockCanvasCache, mask, targetW, targetH, () => {
     const raw = makeCanvas(mask.width, mask.height);
     const rawCtx = raw.getContext("2d")!;
@@ -1361,7 +1466,9 @@ function buildSubjectLockCanvas(
     const scaledCtx = scaled.getContext("2d")!;
     scaledCtx.imageSmoothingEnabled = true;
     scaledCtx.imageSmoothingQuality = "high";
+    if (feather >= 0.5) scaledCtx.filter = `blur(${feather}px)`;
     scaledCtx.drawImage(raw, 0, 0, targetW, targetH);
+    scaledCtx.filter = "none";
     return scaled;
-  });
+  }, `@${feather}`);
 }

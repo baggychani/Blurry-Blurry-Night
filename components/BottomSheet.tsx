@@ -24,6 +24,8 @@ interface BottomSheetProps {
   onFocusRangeCommit: (range: [number, number]) => void;
   histogramData: number[];
   tapFocusMode: boolean;
+  /** 선택 중일 때 안내·진행 상황 */
+  selectionMessage: string | null;
   subjectSource: "automatic" | "manual" | null;
   showSubjectOutline: boolean;
   onToggleSubjectOutline: () => void;
@@ -181,9 +183,13 @@ export default function BottomSheet(props: BottomSheetProps) {
               aria-pressed={props.tapFocusMode}
               onClick={props.onTapFocusModeToggle}
             >
-              {props.tapFocusMode ? "선택 마치기" : "직접 선택"}
+              {props.tapFocusMode
+                ? "취소"
+                : props.subjectSource
+                  ? "다시 선택"
+                  : "피사체 선택"}
             </button>
-            {props.subjectSource && (
+            {props.subjectSource && !props.tapFocusMode && (
               <>
                 <button
                   type="button"
@@ -205,6 +211,11 @@ export default function BottomSheet(props: BottomSheetProps) {
               </>
             )}
           </div>
+          {props.selectionMessage && (
+            <p className="editor-muted mt-2 text-xs" role="status">
+              {props.selectionMessage}
+            </p>
+          )}
         </section>
 
         <div className="editor-divider border-t pt-4">

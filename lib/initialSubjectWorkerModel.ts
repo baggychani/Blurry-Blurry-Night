@@ -5,6 +5,7 @@ import {
   RawImage,
   Tensor,
 } from "@huggingface/transformers";
+import { refineMatte } from "./guidedFilter";
 import type { InferenceMap } from "./imageInferenceProtocol";
 
 const INPUT_SIZE = 320;
@@ -66,12 +67,15 @@ export async function estimateInitialSubject(
     });
     const alpha = output["1959"]?.data;
     if (!(alpha instanceof Float32Array) || alpha.length !== pixelCount) return null;
+    // 320×320 결과를 사진 크기로 올리면서 실제 경계에 맞춘다.
+    const guide = image.rgb();
     return {
-      data: Uint8Array.from(alpha, (value) =>
-        Math.round(Math.min(1, Math.max(0, value)) * 255)
+      data: refineMatte(
+        { data: guide.data, width: guide.width, height: guide.height, channels: 3 },
+        { data: alpha, width: INPUT_SIZE, height: INPUT_SIZE, scale: 1 }
       ),
-      width: INPUT_SIZE,
-      height: INPUT_SIZE,
+      width: guide.width,
+      height: guide.height,
     };
   } catch (error) {
     console.warn("[DepthWorker] Initial subject selection unavailable:", error);

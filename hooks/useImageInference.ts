@@ -6,7 +6,14 @@ import type {
   ImageInferenceRequest,
   ImageInferenceResponse,
   ImageInferenceResult,
+  SegmentPrompt,
 } from "@/lib/imageInferenceProtocol";
+
+export type InferenceOptions = {
+  prompt?: SegmentPrompt;
+  imageKey?: number;
+  onProgress?: (progress: number) => void;
+};
 
 export type ImageInferenceStatus =
   | "idle"
@@ -51,11 +58,18 @@ export function useImageInference(createWorker: () => Worker, maxInputEdge: numb
   }, [stopWorker]);
 
   const estimate = useCallback(
-    async (image: HTMLImageElement): Promise<ImageInferenceResult> => {
+    async (
+      image: HTMLImageElement,
+      options: InferenceOptions = {}
+    ): Promise<ImageInferenceResult> => {
       if (pendingRef.current) throw new Error("Image worker is busy");
+      const { prompt, imageKey, onProgress } = options;
+      // 피사체 찾기는 이미 끝난 사진 분석 상태를 건드리지 않는다.
+      const tracksStatus = !prompt;
 
       const fail = (error: Error) => {
         stopWorker(error);
+        if (!tracksStatus) return;
         setProgress(0);
         setStatus("error");
       };
@@ -67,8 +81,10 @@ export function useImageInference(createWorker: () => Worker, maxInputEdge: numb
         const existingWorker = workerRef.current;
         worker = existingWorker ?? createWorker();
         workerRef.current = worker;
-        setStatus(existingWorker ? "estimating" : "loading_model");
-        setProgress(existingWorker ? 100 : 0);
+        if (tracksStatus) {
+          setStatus(existingWorker ? "estimating" : "loading_model");
+          setProgress(existingWorker ? 100 : 0);
+        }
       } catch (error) {
         const reason = error instanceof Error ? error : new Error(String(error));
         fail(reason);
@@ -91,18 +107,23 @@ export function useImageInference(createWorker: () => Worker, maxInputEdge: numb
 
           window.clearTimeout(pending.timer);
           switch (message.type) {
-            case "progress":
-              setProgress(Math.max(0, Math.min(100, Math.round(message.progress))));
+            case "progress": {
+              const value = Math.max(0, Math.min(100, Math.round(message.progress)));
+              if (tracksStatus) setProgress(value);
+              onProgress?.(value);
               pending.timer = timeout();
               break;
+            }
             case "estimating":
-              setStatus("estimating");
-              setProgress(100);
+              if (tracksStatus) {
+                setStatus("estimating");
+                setProgress(100);
+              }
               pending.timer = timeout();
               break;
             case "result":
               pendingRef.current = null;
-              setStatus("ready");
+              if (tracksStatus) setStatus("ready");
               pending.resolve({
                 data: message.data,
                 width: message.width,
@@ -126,7 +147,7 @@ export function useImageInference(createWorker: () => Worker, maxInputEdge: numb
         };
 
         try {
-          const request: ImageInferenceRequest = { id, imageDataUrl };
+          const request: ImageInferenceRequest = { id, imageDataUrl, imageKey, prompt };
           worker.postMessage(request);
         } catch (error) {
           fail(error instanceof Error ? error : new Error(String(error)));

@@ -17,6 +17,8 @@ import {
 import { growRegionFromPoint } from "@/lib/regionGrow";
 import {
   buildInitialSubjectMask,
+  buildPromptedSubjectMask,
+  findBoxAnchor,
   maskFitsBox,
   selectMatteSubject,
   type RatioBox,
@@ -37,6 +39,7 @@ const NEUTRAL_BLUR_RADIUS = 10;
 const INITIAL_FOCUS_BOX = { xMin: 0.3, yMin: 0.28, xMax: 0.7, yMax: 0.76 };
 
 type ActiveSubject = { mask: SubjectMask; source: "automatic" | "manual" };
+type SelectionState = { kind: "finding"; progress: number } | { kind: "not_found" } | null;
 
 function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -120,6 +123,28 @@ function sampleSubjectDepthRange(
   return count ? depthValueToFocusRange(medianDepth(histogram, count)) : null;
 }
 
+/** 피사체 찾기 모델을 쓸 수 없을 때: 자동 윤곽에서 고르거나 색·깊이로 영역을 넓혀 찾는다. */
+function findSubjectLocally(
+  image: HTMLImageElement,
+  depth: { data: Uint8Array; width: number; height: number },
+  automaticMask: SubjectMask | null,
+  selection: RatioPoint | RatioBox
+): SubjectMask | null {
+  const fromMatte = automaticMask ? selectMatteSubject(automaticMask, selection) : null;
+  if (fromMatte) return fromMatte;
+  const box = "xMin" in selection ? selection : null;
+  const point = box
+    ? { xRatio: (box.xMin + box.xMax) / 2, yRatio: (box.yMin + box.yMax) / 2 }
+    : (selection as RatioPoint);
+  try {
+    const region = growRegionFromPoint(image, point.xRatio, point.yRatio, depth);
+    if (region && (!box || maskFitsBox(region, box))) return region;
+  } catch (error) {
+    console.warn("[App] 피사체 영역을 찾지 못했습니다.", error);
+  }
+  return null;
+}
+
 export default function Home() {
   const [uploadedImage, setUploadedImage] = useState<HTMLImageElement | null>(null);
   const [blurRadius, setBlurRadius] = useState(10);
@@ -144,6 +169,12 @@ export default function Home() {
   const [hasAutoMatte, setHasAutoMatte] = useState(false);
   const [tapFocusPoint, setTapFocusPoint] = useState<RatioPoint | null>(null);
   const [tapFocusMode, setTapFocusMode] = useState(false);
+  const [selectionState, setSelectionState] = useState<SelectionState>(null);
+  const findingSubjectRef = useRef(false);
+  // 선택을 취소하거나 다시 시작하면 늦게 도착한 결과를 버린다.
+  const selectionAttemptRef = useRef(0);
+  // 사진마다 바뀌는 값. 워커가 같은 사진의 분석 결과를 다시 쓸 때 기준으로 삼는다.
+  const imageKeyRef = useRef(0);
   const isProcessingRef = useRef(false);
   // ref로 최신 focusRange를 콜백에서 stale closure 없이 참조
   const focusRangeRef = useRef<[number, number]>([0, 50]);
@@ -178,6 +209,7 @@ export default function Home() {
     progress: depthProgress,
     estimateDepth,
     cancelDepth,
+    findSubject,
   } = useDepth();
   const {
     available: mattingAvailable,
@@ -232,7 +264,6 @@ export default function Home() {
         maxOutputEdge,
         focusFeather: focusFeatherRef.current,
         subjectMask: subjectMaskRef.current,
-        subjectMaskIsManual: Boolean(subjectMaskRef.current),
       });
     },
     []
@@ -388,6 +419,7 @@ export default function Home() {
     async (img: HTMLImageElement, file: File) => {
       originalFileNameRef.current = stripExtension(file.name) || "image";
       currentImageRef.current = img;
+      imageKeyRef.current++;
       cancelDepth();
       cancelMatte();
       if (maskOverlayRafRef.current) {
@@ -418,6 +450,7 @@ export default function Home() {
       setHasAutoMatte(false);
       setTapFocusPoint(null);
       setTapFocusMode(false);
+      setSelectionState(null);
       // 새 이미지 업로드 시 초점 범위를 기본값으로 초기화
       focusRangeRef.current = [0, 50];
       setFocusRange([0, 50]);
@@ -518,50 +551,59 @@ export default function Home() {
   );
 
   const handleFocusSelection = useCallback(
-    (selection: RatioPoint | RatioBox) => {
+    async (selection: RatioPoint | RatioBox) => {
       const depth = depthDataRef.current;
-      if (!uploadedImage || !depth || isProcessing) return;
-      selectionRevisionRef.current++;
+      const img = uploadedImage;
+      if (!img || !depth || isProcessing || findingSubjectRef.current) return;
+      findingSubjectRef.current = true;
+      const attempt = ++selectionAttemptRef.current;
+      setSelectionState({ kind: "finding", progress: 0 });
 
-      const box = "xMin" in selection ? selection : null;
-      const point =
-        "xRatio" in selection
-          ? selection
-          : {
-              xRatio: (selection.xMin + selection.xMax) / 2,
-              yRatio: (selection.yMin + selection.yMax) / 2,
-            };
-      const autoMask = baseSubjectMaskRef.current;
-      let subject = autoMask ? selectMatteSubject(autoMask, selection) : null;
-      if (!subject) {
-        try {
-          const region = growRegionFromPoint(
-            uploadedImage,
-            point.xRatio,
-            point.yRatio,
-            depth
-          );
-          if (region && (!box || maskFitsBox(region, box))) subject = region;
-        } catch (error) {
-          console.warn("[App] 피사체 영역을 찾지 못했습니다.", error);
-        }
+      let subject: SubjectMask | null = null;
+      try {
+        const matte = await findSubject(
+          img,
+          "xMin" in selection
+            ? {
+                kind: "box",
+                ...selection,
+                anchor: findBoxAnchor(baseSubjectMaskRef.current, selection),
+              }
+            : { kind: "point", ...selection },
+          imageKeyRef.current,
+          (progress) => {
+            if (attempt === selectionAttemptRef.current) {
+              setSelectionState({ kind: "finding", progress });
+            }
+          }
+        );
+        if (currentImageRef.current !== img || attempt !== selectionAttemptRef.current) return;
+        if (matte.width) subject = buildPromptedSubjectMask(matte, selection);
+      } catch (error) {
+        if (currentImageRef.current !== img || attempt !== selectionAttemptRef.current) return;
+        console.warn("[App] 피사체 찾기 모델을 쓰지 못해 간이 선택으로 대신합니다.", error);
+        subject = findSubjectLocally(img, depth, baseSubjectMaskRef.current, selection);
+      } finally {
+        findingSubjectRef.current = false;
       }
 
-      const xRadius = 2 / depth.width;
-      const yRadius = 2 / depth.height;
-      const localArea = box ?? {
-        xMin: point.xRatio - xRadius,
-        xMax: point.xRatio + xRadius,
-        yMin: point.yRatio - yRadius,
-        yMax: point.yRatio + yRadius,
-      };
-      const subjectRange = subject && sampleSubjectDepthRange(depth, subject);
-      const nextRange = subjectRange ?? sampleDepthRangeInBox(depth, localArea);
-      focusRangeRef.current = nextRange;
-      setFocusRange(nextRange);
-      setTapFocusPoint(point);
+      // 못 찾으면 기존 피사체를 그대로 두고 선택 모드에 남는다.
+      if (!subject) {
+        setSelectionState({ kind: "not_found" });
+        return;
+      }
+
+      selectionRevisionRef.current++;
+      const range = sampleSubjectDepthRange(depth, subject);
+      if (range) {
+        focusRangeRef.current = range;
+        setFocusRange(range);
+      }
+      setTapFocusPoint(null);
       applySubject(subject, "manual");
       setShowSubjectOutline(true);
+      setSelectionState(null);
+      setTapFocusMode(false);
 
       if (resultInteractiveRafRef.current) {
         cancelAnimationFrame(resultInteractiveRafRef.current);
@@ -571,10 +613,10 @@ export default function Home() {
         window.clearTimeout(blurCommitTimerRef.current);
         blurCommitTimerRef.current = null;
       }
-      renderResult(uploadedImage, blurRadiusRef.current);
+      renderResult(img, blurRadiusRef.current);
       setResultVersion((version) => version + 1);
     },
-    [applySubject, uploadedImage, isProcessing, renderResult]
+    [applySubject, findSubject, uploadedImage, isProcessing, renderResult]
   );
 
   const handleSubjectLockClear = useCallback(() => {
@@ -691,6 +733,15 @@ export default function Home() {
     }
   }, [uploadedImage, renderResult]);
 
+  const selectionMessage =
+    selectionState?.kind === "finding"
+      ? selectionState.progress > 0 && selectionState.progress < 100
+        ? `피사체 찾기 준비 중 · ${selectionState.progress}%`
+        : "피사체 찾는 중…"
+      : selectionState?.kind === "not_found"
+        ? "피사체를 찾지 못했습니다. 조금 더 넓게 감싸 보세요."
+        : "바꿀 피사체를 드래그해서 감싸거나 눌러서 고르세요.";
+
   return (
     <main className="flex flex-col" style={{ height: "100dvh", overflow: "hidden" }}>
       <input
@@ -750,7 +801,7 @@ export default function Home() {
                         : maskMode
                           ? "거리 맵"
                           : tapFocusMode
-                            ? "사진을 누르거나 피사체 주변을 드래그하세요."
+                            ? selectionMessage
                             : compareMode
                               ? "왼쪽 원본 · 오른쪽 결과"
                               : `${uploadedImage.naturalWidth} × ${uploadedImage.naturalHeight}`}
@@ -811,6 +862,7 @@ export default function Home() {
             onFocusRangeCommit={handleFocusRangeCommit}
             histogramData={histogramData}
             tapFocusMode={tapFocusMode}
+            selectionMessage={tapFocusMode ? selectionMessage : null}
             subjectSource={subject?.source ?? null}
             showSubjectOutline={showSubjectOutline}
             onToggleSubjectOutline={() => setShowSubjectOutline((value) => !value)}
@@ -820,7 +872,11 @@ export default function Home() {
             hasAutoMatte={hasAutoMatte}
             onAutoMatting={() => void processMatting(uploadedImage)}
             onSubjectLockClear={handleSubjectLockClear}
-            onTapFocusModeToggle={() => setTapFocusMode((value) => !value)}
+            onTapFocusModeToggle={() => {
+              selectionAttemptRef.current++;
+              setSelectionState(null);
+              setTapFocusMode((value) => !value);
+            }}
           />
         )}
       </div>

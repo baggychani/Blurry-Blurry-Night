@@ -3,6 +3,7 @@
 import "./depthWorkerInit";
 import { env, pipeline, RawImage } from "@huggingface/transformers";
 import { estimateInitialSubject } from "./initialSubjectWorkerModel";
+import { segmentWithPrompt } from "./promptSegmenter";
 import type {
   ImageInferenceRequest,
   ImageInferenceResponse,
@@ -205,9 +206,27 @@ function normalizeDepth(depth: RawDepthImage): Uint8Array {
   return stretchFloatDepth(source, pixelCount);
 }
 
+async function findPromptedSubject(request: ImageInferenceRequest) {
+  const { id, imageDataUrl, imageKey = -1, prompt } = request;
+  if (!prompt) return;
+  const image = await RawImage.read(imageDataUrl);
+  const matte = await segmentWithPrompt(image, imageKey, prompt, (progress) =>
+    post({ type: "progress", id, progress })
+  );
+  if (matte) {
+    post({ type: "result", id, ...matte }, [matte.data.buffer]);
+  } else {
+    post({ type: "result", id, data: new Uint8Array(0), width: 0, height: 0 });
+  }
+}
+
 self.onmessage = async (event: MessageEvent<ImageInferenceRequest>) => {
   const { id, imageDataUrl } = event.data;
   try {
+    if (event.data.prompt) {
+      await findPromptedSubject(event.data);
+      return;
+    }
     const estimator = await getEstimator(id);
     post({ type: "estimating", id });
     const image = await RawImage.read(imageDataUrl);

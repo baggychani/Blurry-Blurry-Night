@@ -1,5 +1,7 @@
 "use client";
 
+import { useCallback } from "react";
+import type { SegmentPrompt } from "@/lib/imageInferenceProtocol";
 import { useImageInference, type ImageInferenceStatus } from "./useImageInference";
 
 export type DepthStatus = ImageInferenceStatus;
@@ -15,5 +17,15 @@ export function useDepth() {
     createDepthWorker,
     1024
   );
-  return { cancelDepth: cancel, estimateDepth: estimate, progress, status };
+  /** Finds the object inside a box or under a tap. Resolves to an empty map when none is found. */
+  const findSubject = useCallback(
+    (
+      image: HTMLImageElement,
+      prompt: SegmentPrompt,
+      imageKey: number,
+      onProgress?: (progress: number) => void
+    ) => estimate(image, { prompt, imageKey, onProgress }),
+    [estimate]
+  );
+  return { cancelDepth: cancel, estimateDepth: estimate, findSubject, progress, status };
 }
