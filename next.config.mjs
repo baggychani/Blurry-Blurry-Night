@@ -32,6 +32,7 @@ const nextConfig = {
     unoptimized: true,
   },
   ...(basePath ? { basePath } : {}),
+  env: { NEXT_PUBLIC_APP_BASE_PATH: basePath },
 
   // Turbopack(기본): 브라우저/워커 번들에서 Node 코어 모듈 → 스텁
   turbopack: {

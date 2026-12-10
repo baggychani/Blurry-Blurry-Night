@@ -85,7 +85,8 @@ npx serve@14 out
 - **Next.js 16** (App Router, TypeScript)
 - **Tailwind CSS** — 다크 UI
 - **Framer Motion** — 하단 시트
-- **Transformers.js** (`@huggingface/transformers`) — 사진을 열면 Web Worker에서 Depth Anything V2 Small로 분석합니다. 지원 기기에서는 사용자가 요청할 때 BiRefNet Lite로 피사체를 감지합니다.
+- **Transformers.js** (`@huggingface/transformers`) — 사진을 열면 Web Worker에서 Depth Anything V2 Small로 깊이를, 약 4.6MB의 U²-Netp로 초기 피사체를 분석합니다. 지원 기기에서는 사용자가 요청할 때 BiRefNet Lite로 윤곽을 정밀 분석합니다.
+- 초기 피사체 모델은 [Xuebin Qin 외의 U²-Net](https://github.com/xuebinqin/U-2-Net)의 [rembg ONNX 배포본](https://github.com/danielgatis/rembg/releases/tag/v0.0.0)이며, [Apache 2.0 라이선스](public/models/LICENSE)를 포함합니다.
 - **WebGL** — 깊이 기반 보케·초점 범위
   - Joint Bilateral 업샘플에 마스크 가중(Mask-Guided JBU), 탭 영역은 `regionGrow`의 소프트 마스크로 경계 완화
   - 렌즈 블러: 상대 깊이에 따른 반경 변화, 선형 색 공간 합산, 가장자리 캣츠아이 왜곡, 초점과 선택한 물체의 색 번짐 억제, 블러 레이어의 필름 그레인(드래그 중 생략)

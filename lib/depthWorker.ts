@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 
 import "./depthWorkerInit";
-import { env, pipeline } from "@huggingface/transformers";
+import { env, pipeline, RawImage } from "@huggingface/transformers";
+import { estimateInitialSubject } from "./initialSubjectWorkerModel";
 import type {
   ImageInferenceRequest,
   ImageInferenceResponse,
@@ -209,13 +210,24 @@ self.onmessage = async (event: MessageEvent<ImageInferenceRequest>) => {
   try {
     const estimator = await getEstimator(id);
     post({ type: "estimating", id });
-    const result = await (estimator as (input: string) => Promise<unknown>)(imageDataUrl);
+    const image = await RawImage.read(imageDataUrl);
+    const result = await (estimator as (input: RawImage) => Promise<unknown>)(image);
     const depth = extractDepthImage(result);
     const data = normalizeDepth(depth);
 
-    post({ type: "result", id, data, width: depth.width, height: depth.height }, [
-      data.buffer,
-    ]);
+    const subject = await estimateInitialSubject(image);
+    const reply = {
+      type: "result" as const,
+      id,
+      data,
+      width: depth.width,
+      height: depth.height,
+    };
+    if (subject) {
+      post({ ...reply, subject }, [data.buffer, subject.data.buffer]);
+    } else {
+      post(reply, [data.buffer]);
+    }
   } catch (error) {
     post({
       type: "error",

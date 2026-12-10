@@ -1,7 +1,11 @@
-export interface ImageInferenceResult {
+export interface InferenceMap {
   data: Uint8Array;
   width: number;
   height: number;
+}
+
+export interface ImageInferenceResult extends InferenceMap {
+  subject?: InferenceMap;
 }
 
 export interface ImageInferenceRequest {

@@ -24,7 +24,9 @@ interface BottomSheetProps {
   onFocusRangeCommit: (range: [number, number]) => void;
   histogramData: number[];
   tapFocusMode: boolean;
-  hasSubjectLock: boolean;
+  subjectSource: "automatic" | "manual" | null;
+  showSubjectOutline: boolean;
+  onToggleSubjectOutline: () => void;
   onSubjectLockClear: () => void;
   onTapFocusModeToggle: () => void;
   mattingAvailable: boolean;
@@ -34,8 +36,7 @@ interface BottomSheetProps {
   onAutoMatting: () => void;
 }
 
-const secondaryButton =
-  "min-h-10 rounded-lg border border-slate-700 bg-slate-800/65 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300 disabled:opacity-50 aria-pressed:border-sky-400 aria-pressed:bg-sky-950 aria-pressed:text-sky-100";
+const secondaryButton = "editor-action";
 
 const BOKEH_SHAPES = [
   { id: 0, label: "원형" },
@@ -100,12 +101,9 @@ function RangeControl({
 }) {
   return (
     <label className="block">
-      <span className="flex items-center justify-between gap-2 text-sm font-medium text-slate-100">
+      <span className="flex items-center justify-between gap-2 text-sm font-medium">
         {label}
-        <span
-          className="rounded-md bg-slate-800 px-2 py-0.5 text-xs tabular-nums text-slate-200"
-          aria-hidden
-        >
+        <span className="editor-muted text-xs tabular-nums" aria-hidden>
           {value}
         </span>
       </span>
@@ -133,23 +131,23 @@ export default function BottomSheet(props: BottomSheetProps) {
   const mattingBusy =
     props.mattingStatus === "loading_model" || props.mattingStatus === "estimating";
   const mattingLabel = {
-    idle: "피사체 자동 감지",
-    loading_model: `모델 다운로드 중 (${props.mattingProgress}%)`,
-    estimating: "피사체 감지 중…",
-    ready: props.hasAutoMatte ? "피사체 감지 완료" : "피사체 자동 감지",
-    error: "피사체 감지 다시 시도",
+    idle: "윤곽 정밀 분석",
+    loading_model: `준비 중 · ${props.mattingProgress}%`,
+    estimating: "윤곽 분석 중…",
+    ready: props.hasAutoMatte ? "정밀 윤곽 준비됨" : "윤곽 정밀 분석",
+    error: "윤곽 분석 다시 시도",
   }[props.mattingStatus];
 
   return (
     <aside
       aria-label="사진 편집"
-      className="mx-auto flex w-full max-w-3xl shrink-0 flex-col overflow-hidden rounded-t-2xl border border-slate-800 bg-[#111722] pb-[env(safe-area-inset-bottom)] lg:mx-0 lg:w-[344px] lg:max-w-none lg:rounded-2xl"
+      className="editor-panel editor-divider flex w-full shrink-0 flex-col overflow-hidden border-t pb-[env(safe-area-inset-bottom)] lg:w-[320px] lg:border-l lg:border-t-0"
     >
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-2.5 lg:px-5 lg:py-4">
-        <h2 className="text-sm font-semibold text-slate-100 lg:text-base">사진 편집</h2>
+      <div className="editor-divider flex shrink-0 items-center justify-between border-b px-4 py-2.5 lg:px-5 lg:py-4">
+        <h2 className="text-sm font-semibold lg:text-base">편집</h2>
         <button
           type="button"
-          className="min-h-8 rounded-md px-2 text-sm font-medium text-slate-300 focus-visible:outline focus-visible:outline-sky-300 lg:hidden"
+          className="editor-focus editor-muted min-h-8 rounded-sm px-2 text-sm font-medium lg:hidden"
           aria-expanded={panelOpen}
           aria-controls={controlsId}
           onClick={() => setPanelOpen((open) => !open)}
@@ -160,26 +158,22 @@ export default function BottomSheet(props: BottomSheetProps) {
       <div
         id={controlsId}
         hidden={!expanded}
-        className="min-h-0 max-h-[38dvh] flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 lg:max-h-none lg:space-y-5 lg:px-5 lg:py-5"
+        className="min-h-0 max-h-[39dvh] flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3 lg:max-h-none lg:space-y-5 lg:px-5 lg:py-5"
       >
-        <RangeControl
-          label="블러 강도"
-          value={props.blurRadius}
-          max={30}
-          disabled={disabled || props.maskMode}
-          onChange={props.onBlurChange}
-        />
-
-        <section aria-label="초점">
-          <p className="mb-2 text-sm font-medium text-slate-100">초점 범위</p>
-          <FocusRangeSlider
-            value={props.focusRange}
-            onChange={props.onFocusRangeChange}
-            onCommit={props.onFocusRangeCommit}
-            histogramData={props.histogramData}
-            disabled={disabled}
-          />
-          <div className="mt-3 flex flex-wrap gap-2">
+        <section aria-label="피사체">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-sm font-medium">피사체</h3>
+            {!disabled && (
+              <span className="editor-muted text-xs" role="status">
+                {props.subjectSource === "automatic"
+                  ? "자동 선택"
+                  : props.subjectSource === "manual"
+                    ? "직접 선택"
+                    : "선택된 영역 없음"}
+              </span>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
               className={secondaryButton}
@@ -187,23 +181,55 @@ export default function BottomSheet(props: BottomSheetProps) {
               aria-pressed={props.tapFocusMode}
               onClick={props.onTapFocusModeToggle}
             >
-              피사체 선택
+              {props.tapFocusMode ? "선택 마치기" : "직접 선택"}
             </button>
-            {props.hasSubjectLock && (
-              <button
-                type="button"
-                className={secondaryButton}
-                disabled={disabled || props.maskMode}
-                onClick={props.onSubjectLockClear}
-              >
-                잠금 해제
-              </button>
+            {props.subjectSource && (
+              <>
+                <button
+                  type="button"
+                  className={secondaryButton}
+                  disabled={props.maskMode}
+                  aria-pressed={props.showSubjectOutline}
+                  onClick={props.onToggleSubjectOutline}
+                >
+                  윤곽 표시
+                </button>
+                <button
+                  type="button"
+                  className="editor-focus editor-muted rounded-sm px-1.5 text-xs hover:text-white disabled:opacity-50"
+                  disabled={props.maskMode}
+                  onClick={props.onSubjectLockClear}
+                >
+                  해제
+                </button>
+              </>
             )}
           </div>
         </section>
 
-        <details className="group border-t border-slate-800 pt-2">
-          <summary className="min-h-10 cursor-pointer rounded-md py-2 text-sm font-medium text-slate-200 focus-visible:outline focus-visible:outline-sky-300">
+        <div className="editor-divider border-t pt-4">
+          <RangeControl
+            label="블러 강도"
+            value={props.blurRadius}
+            max={30}
+            disabled={disabled || props.maskMode}
+            onChange={props.onBlurChange}
+          />
+        </div>
+
+        <section aria-label="초점">
+          <h3 className="mb-2 text-sm font-medium">초점 범위</h3>
+          <FocusRangeSlider
+            value={props.focusRange}
+            onChange={props.onFocusRangeChange}
+            onCommit={props.onFocusRangeCommit}
+            histogramData={props.histogramData}
+            disabled={disabled}
+          />
+        </section>
+
+        <details className="editor-divider border-t pt-2">
+          <summary className="editor-focus editor-muted min-h-10 cursor-pointer rounded-sm py-2 text-sm font-medium">
             추가 조정
           </summary>
           <div className="space-y-4 pb-1 pt-2">
@@ -215,9 +241,7 @@ export default function BottomSheet(props: BottomSheetProps) {
               onChange={props.onFocusFeatherChange}
             />
             <fieldset disabled={disabled || props.maskMode}>
-              <legend className="mb-2 text-sm font-medium text-slate-100">
-                보케 모양
-              </legend>
+              <legend className="mb-2 text-sm font-medium">보케 모양</legend>
               <div className="grid grid-cols-4 gap-1.5">
                 {BOKEH_SHAPES.map((shape) => (
                   <button
@@ -256,19 +280,19 @@ export default function BottomSheet(props: BottomSheetProps) {
               )}
             </div>
             {props.mattingAvailable && props.mattingStatus === "idle" && (
-              <p className="text-xs text-slate-300">
-                자동 감지는 처음 실행할 때 모델 약 115MB를 다운로드합니다.
+              <p className="editor-muted text-xs">
+                정밀 분석에는 최초 115MB 다운로드가 필요합니다.
               </p>
             )}
             {props.mattingAvailable && props.mattingStatus === "error" && (
               <p role="alert" className="text-xs text-rose-300">
-                자동 감지에 실패했습니다. 사진에서 직접 피사체를 선택할 수 있습니다.
+                정밀 윤곽을 구하지 못했습니다.
               </p>
             )}
           </div>
         </details>
       </div>
-      <div className="grid shrink-0 grid-cols-[1fr_1.35fr] gap-2 border-t border-slate-800 bg-[#111722] px-4 py-2.5 lg:mt-auto lg:px-5 lg:py-4">
+      <div className="editor-divider grid shrink-0 grid-cols-[1fr_1.35fr] gap-2 border-t px-4 py-2.5 lg:mt-auto lg:px-5 lg:py-4">
         <button type="button" className={secondaryButton} onClick={props.onNewImage}>
           새 사진
         </button>
@@ -276,7 +300,7 @@ export default function BottomSheet(props: BottomSheetProps) {
           type="button"
           onClick={props.onDownload}
           disabled={props.isProcessing || props.isSaving || props.maskMode}
-          className="min-h-10 rounded-lg bg-sky-200 px-3 font-semibold text-slate-950 hover:bg-sky-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:opacity-50"
+          className="editor-primary px-3"
         >
           {props.isSaving
             ? "저장 중…"

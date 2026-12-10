@@ -107,6 +107,7 @@ export function useImageInference(createWorker: () => Worker, maxInputEdge: numb
                 data: message.data,
                 width: message.width,
                 height: message.height,
+                subject: message.subject,
               });
               break;
             case "error":

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getImageSize, PREVIEW_MAX_EDGE, resizeCanvas } from "@/lib/previewSize";
+import type { SubjectMask } from "@/lib/webglComposite";
+import SubjectOutline from "./SubjectOutline";
 
 interface CompareSliderProps {
   originalImage: HTMLImageElement;
@@ -10,7 +12,8 @@ interface CompareSliderProps {
   resultVersion: number;
   /** true일 때만 사진 탭이 초점 변경으로 처리됨 (슬라이더 분리와 겹치지 않음) */
   tapFocusMode: boolean;
-  subjectLocked?: boolean;
+  compareMode: boolean;
+  subjectOutline: SubjectMask | null;
   focusPoint?: RatioPoint | null;
   /** 이미지 표시 영역 안에서의 탭 좌표(0~1) */
   onTapFocus?: (point: { xRatio: number; yRatio: number }) => void;
@@ -55,7 +58,8 @@ export default function CompareSlider({
   resultCanvas,
   resultVersion,
   tapFocusMode,
-  subjectLocked = false,
+  compareMode,
+  subjectOutline,
   focusPoint = null,
   onTapFocus,
   onBoxFocus,
@@ -220,12 +224,12 @@ export default function CompareSlider({
         } catch {
           /* ignore */
         }
-      } else if (!handleDraggingRef.current) {
+      } else if (compareMode && !handleDraggingRef.current) {
         pointerStartRef.current = { x: e.clientX, y: e.clientY };
         movedPastThresholdRef.current = false;
       }
     },
-    [tapFocusMode]
+    [compareMode, tapFocusMode]
   );
 
   const onContainerPointerMove = useCallback(
@@ -328,9 +332,9 @@ export default function CompareSlider({
   );
 
   const splitPercent = `${(splitX * 100).toFixed(2)}%`;
-  const showSplit = !tapFocusMode;
+  const showSplit = compareMode && !tapFocusMode;
   const focusMarker =
-    focusPoint && imageFrame
+    tapFocusMode && !subjectOutline && focusPoint && imageFrame
       ? {
           left: imageFrame.left + imageFrame.width * focusPoint.xRatio,
           top: imageFrame.top + imageFrame.height * focusPoint.yRatio,
@@ -340,10 +344,12 @@ export default function CompareSlider({
   return (
     <div
       ref={containerRef}
-      className={`group relative w-full h-full overflow-hidden rounded-2xl select-none ${
+      className={`relative h-full w-full select-none overflow-hidden ${
         tapFocusMode
           ? "cursor-crosshair touch-none"
-          : "cursor-col-resize touch-manipulation"
+          : showSplit
+            ? "cursor-col-resize touch-manipulation"
+            : ""
       }`}
       style={{ touchAction: tapFocusMode ? "none" : "manipulation" }}
       onPointerDown={onContainerPointerDown}
@@ -363,15 +369,16 @@ export default function CompareSlider({
             className="absolute inset-0 block h-full w-full"
           />
         </div>
+        {subjectOutline && <SubjectOutline mask={subjectOutline} />}
         {showSplit && (
           <>
             <div
-              className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.8)] pointer-events-none"
+              className="pointer-events-none absolute inset-y-0 z-[2] w-px bg-white"
               style={{ left: splitPercent }}
             />
 
             <div
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 touch-none"
+              className="editor-focus absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 touch-none rounded-full"
               style={{ left: splitPercent, touchAction: "none" }}
               onPointerDown={onHandlePointerDown}
               onPointerMove={onHandlePointerMove}
@@ -397,7 +404,7 @@ export default function CompareSlider({
                 setSplitX(Math.max(0, Math.min(1, change[event.key])));
               }}
             >
-              <div className="w-10 h-10 rounded-full bg-white shadow-xl flex items-center justify-center gap-0.5">
+              <div className="flex h-9 w-9 items-center justify-center gap-0.5 rounded-full bg-[#eee9df]">
                 <svg width="8" height="12" viewBox="0 0 8 12" fill="none">
                   <path
                     d="M6 1L1 6L6 11"
@@ -421,31 +428,9 @@ export default function CompareSlider({
           </>
         )}
       </div>
-      {showSplit && (
-        <div className="absolute top-3 inset-x-0 flex justify-center pointer-events-none">
-          <div className="grid grid-cols-[6rem_auto_6rem] items-center bg-black/65 backdrop-blur-sm text-white text-xs font-medium px-3 py-1.5 rounded-full border border-white/10 lg:opacity-30 lg:transition-opacity lg:duration-300 lg:group-hover:opacity-100">
-            <span className="text-zinc-300 text-right pr-2">← 원본</span>
-            <span className="text-zinc-600 text-center">|</span>
-            <span className="text-blue-200 text-left pl-2">블러 결과 →</span>
-          </div>
-        </div>
-      )}
-
-      {tapFocusMode && (
-        <div className="absolute top-3 inset-x-0 flex justify-center pointer-events-none">
-          <div className="bg-black/65 backdrop-blur-sm text-sky-200 text-xs font-medium px-3 py-1.5 rounded-full border border-sky-500/30">
-            {subjectLocked
-              ? "피사체 보호 중"
-              : focusPoint
-                ? "초점 범위를 적용했습니다. 다른 위치를 선택할 수 있습니다."
-                : "사진을 탭하거나 피사체 주변을 드래그하세요"}
-          </div>
-        </div>
-      )}
-
       {dragBoxPixels && (
         <div
-          className="absolute z-20 rounded-sm border-2 border-sky-300 bg-sky-400/15 pointer-events-none"
+          className="pointer-events-none absolute z-20 border border-[#f7cd87] bg-[#f7cd87]/15"
           style={{
             left: dragBoxPixels.x0,
             top: dragBoxPixels.y0,
@@ -463,13 +448,7 @@ export default function CompareSlider({
             top: focusMarker.top,
           }}
         >
-          <div className="relative -translate-x-1/2 -translate-y-1/2">
-            <div className="h-12 w-12 rounded-full border-2 border-sky-100 shadow-[0_0_0_9999px_rgba(14,165,233,0.03),0_0_18px_rgba(125,211,252,0.55)]" />
-            <div className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-100 shadow-[0_0_10px_rgba(125,211,252,0.9)]" />
-            <div className="absolute left-1/2 top-full mt-2 -translate-x-1/2 whitespace-nowrap rounded-full border border-sky-400/35 bg-black/70 px-2.5 py-1 text-[11px] font-medium text-sky-100 backdrop-blur-sm">
-              피사체 잠금
-            </div>
-          </div>
+          <div className="h-5 w-5 -translate-x-1/2 -translate-y-1/2 border border-[#f7cd87] shadow-[0_0_0_1px_#221c13]" />
         </div>
       )}
     </div>

@@ -85,16 +85,15 @@ export default function UploadZone({ onImageLoad }: UploadZoneProps) {
         aria-label="사진 열기"
         className={`
           flex min-h-[12rem] w-full max-w-md flex-col items-center justify-center
-          rounded-2xl border px-6 py-8 text-center transition-colors
-          focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sky-300
+          editor-focus rounded-md border px-6 py-8 text-center transition-colors
           ${
             isDragging
-              ? "border-sky-300 bg-sky-950"
-              : "border-slate-700 bg-[#172131] hover:border-sky-300 hover:bg-slate-800"
+              ? "border-[#e2bf85] bg-[#352e24]"
+              : "editor-divider editor-panel hover:border-[#8f7956]"
           }
         `}
       >
-        <span className="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-sky-200 text-slate-950">
+        <span className="mb-4 flex h-9 w-9 items-center justify-center text-[#e2bf85]">
           <svg
             xmlns="http://www.w3.org/2000/svg"
             fill="none"
@@ -111,11 +110,11 @@ export default function UploadZone({ onImageLoad }: UploadZoneProps) {
             />
           </svg>
         </span>
-        <span className="text-lg font-semibold text-slate-100">사진 열기</span>
-        <span className="mt-2 text-sm text-slate-300">
+        <span className="text-lg font-semibold">사진 열기</span>
+        <span className="editor-muted mt-2 text-sm">
           파일을 선택하거나 여기에 끌어다 놓으세요.
         </span>
-        <span className="mt-1 text-xs text-slate-400">JPEG · PNG · WebP</span>
+        <span className="editor-muted mt-1 text-xs">JPEG · PNG · WebP</span>
       </button>
       {decodeError && (
         <p role="alert" className="mt-3 text-sm text-rose-300">

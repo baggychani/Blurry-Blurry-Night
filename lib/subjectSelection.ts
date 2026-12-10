@@ -1,4 +1,5 @@
 import type { SubjectMask } from "./webglComposite";
+import type { InferenceMap } from "./imageInferenceProtocol";
 
 export type RatioPoint = { xRatio: number; yRatio: number };
 export type RatioBox = { xMin: number; yMin: number; xMax: number; yMax: number };
@@ -66,6 +67,54 @@ function labelMatte(mask: SubjectMask) {
   const result = { labels, components };
   labelCache.set(mask, result);
   return result;
+}
+
+export function buildInitialSubjectMask(matte: InferenceMap): SubjectMask | null {
+  const { width, height } = matte;
+  const count = width * height;
+  if (!count || matte.data.length !== count) return null;
+
+  const data = Uint8Array.from(matte.data, (alpha) => Number(alpha >= 128));
+  const { labels, components } = labelMatte({
+    data,
+    softData: matte.data,
+    width,
+    height,
+  });
+  const largest = components.reduce(
+    (size, component) => Math.max(size, component.size),
+    0
+  );
+  const minSize = Math.max(count * 0.005, largest * 0.07);
+  const keep = Uint8Array.from(components, ({ size }) => Number(size >= minSize));
+  const softData = new Uint8Array(count);
+  let coverage = 0;
+  let confident = 0;
+  const isKept = (i: number) => keep[labels[i] - 1] === 1;
+
+  for (let i = 0; i < count; i++) {
+    if (isKept(i)) {
+      coverage++;
+      if (matte.data[i] >= 200) confident++;
+      softData[i] = matte.data[i];
+    } else if (!labels[i] && matte.data[i] >= 16) {
+      const x = i % width;
+      if (
+        (x > 0 && isKept(i - 1)) ||
+        (x < width - 1 && isKept(i + 1)) ||
+        (i >= width && isKept(i - width)) ||
+        (i < count - width && isKept(i + width))
+      ) {
+        softData[i] = matte.data[i];
+      }
+    }
+    data[i] = keep[labels[i] - 1] ?? 0;
+  }
+
+  if (coverage < count * 0.005 || coverage > count * 0.8 || confident < coverage * 0.55) {
+    return null;
+  }
+  return { data, softData, width, height };
 }
 
 function boxBounds(box: RatioBox, width: number, height: number) {

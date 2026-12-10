@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence } from "framer-motion";
 
 import Header from "@/components/Header";
 import UploadZone from "@/components/UploadZone";
@@ -17,6 +16,7 @@ import {
 } from "@/lib/webglComposite";
 import { growRegionFromPoint } from "@/lib/regionGrow";
 import {
+  buildInitialSubjectMask,
   maskFitsBox,
   selectMatteSubject,
   type RatioBox,
@@ -34,6 +34,9 @@ const MOBILE_FINAL_RENDER_DELAY_MS = 260;
 const BLUR_MAX = 30;
 /** EXIF 힌트가 없을 때의 중립 기본값 */
 const NEUTRAL_BLUR_RADIUS = 10;
+const INITIAL_FOCUS_BOX = { xMin: 0.3, yMin: 0.28, xMax: 0.7, yMax: 0.76 };
+
+type ActiveSubject = { mask: SubjectMask; source: "automatic" | "manual" };
 
 function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -135,8 +138,9 @@ export default function Home() {
   const [focusRange, setFocusRange] = useState<[number, number]>([0, 50]);
   const [histogramData, setHistogramData] = useState<number[]>([]);
   const [resultVersion, setResultVersion] = useState(0);
-  const [hasTappedFocus, setHasTappedFocus] = useState(false);
-  const [hasSubjectLock, setHasSubjectLock] = useState(false);
+  const [subject, setSubject] = useState<ActiveSubject | null>(null);
+  const [showSubjectOutline, setShowSubjectOutline] = useState(true);
+  const [compareMode, setCompareMode] = useState(false);
   const [hasAutoMatte, setHasAutoMatte] = useState(false);
   const [tapFocusPoint, setTapFocusPoint] = useState<RatioPoint | null>(null);
   const [tapFocusMode, setTapFocusMode] = useState(false);
@@ -160,12 +164,9 @@ export default function Home() {
   const maskOverlayRafRef = useRef(0);
   const resultInteractiveRafRef = useRef(0);
   const blurCommitTimerRef = useRef<number | null>(null);
-  // 현재 합성에 실제로 쓰이는 마스크(탭 잠금 있으면 그것, 없으면 자동 매팅 결과)
   const subjectMaskRef = useRef<SubjectMask | null>(null);
-  // 자동 매팅(BiRefNet) 결과 — 탭 잠금 해제 시 이걸로 되돌아감. 데스크톱+WebGPU 아니면 계속 null.
   const baseSubjectMaskRef = useRef<SubjectMask | null>(null);
-  // setHasSubjectLock의 최신값을 콜백/비동기 연속 안에서 stale closure 없이 참조
-  const hasSubjectLockRef = useRef(false);
+  const selectionRevisionRef = useRef(0);
   // 자동 매팅이 늦게 끝났을 때 "그 사이 다른 사진으로 안 바뀌었는지" 확인용
   const currentImageRef = useRef<HTMLImageElement | null>(null);
 
@@ -185,6 +186,14 @@ export default function Home() {
     estimateMatte,
     cancelMatte,
   } = useMatting();
+
+  const applySubject = useCallback(
+    (mask: SubjectMask | null, source: ActiveSubject["source"]) => {
+      subjectMaskRef.current = mask;
+      setSubject(mask ? { mask, source } : null);
+    },
+    []
+  );
 
   // ── 블러 결과를 resultCanvas에 그리기 ─────────────────────────────────────
   const renderResult = useCallback(
@@ -223,7 +232,7 @@ export default function Home() {
         maxOutputEdge,
         focusFeather: focusFeatherRef.current,
         subjectMask: subjectMaskRef.current,
-        subjectMaskIsManual: hasSubjectLockRef.current,
+        subjectMaskIsManual: Boolean(subjectMaskRef.current),
       });
     },
     []
@@ -251,10 +260,7 @@ export default function Home() {
       depth.width,
       depth.height,
       focusRangeRef.current,
-      {
-        maxProcessingEdge: PREVIEW_MAX_EDGE,
-        subjectMask: hasSubjectLockRef.current ? subjectMaskRef.current : null,
-      }
+      { maxProcessingEdge: PREVIEW_MAX_EDGE }
     );
   }, []);
 
@@ -313,7 +319,16 @@ export default function Home() {
         const result = await estimateDepth(img);
         if (currentImageRef.current !== img) return;
         depthDataRef.current = result;
-        console.log("[App] Depth 추정 성공:", `${result.width}x${result.height}`);
+        const initialMask = result.subject
+          ? buildInitialSubjectMask(result.subject)
+          : null;
+        baseSubjectMaskRef.current = initialMask;
+        applySubject(initialMask, "automatic");
+        const range =
+          (initialMask && sampleSubjectDepthRange(result, initialMask)) ??
+          sampleDepthRangeInBox(result, INITIAL_FOCUS_BOX);
+        focusRangeRef.current = range;
+        setFocusRange(range);
 
         // 256-bin 히스토그램 계산 → FocusRangeSlider 배경용
         const bins = new Array(256).fill(0) as number[];
@@ -332,34 +347,31 @@ export default function Home() {
         }
       }
     },
-    [estimateDepth]
+    [applySubject, estimateDepth]
   );
 
   // 데스크톱에서는 사용자가 요청할 때만 자동 피사체 감지를 실행한다.
   const processMatting = useCallback(
     async (img: HTMLImageElement) => {
       if (!mattingAvailable || isProcessingRef.current || !depthDataRef.current) return;
+      const selectionRevision = selectionRevisionRef.current;
       try {
         const matte = await estimateMatte(img);
         // 매팅이 끝나기 전에 다른 사진으로 교체됐으면 폐기
         if (currentImageRef.current !== img) return;
 
-        const pixelCount = matte.width * matte.height;
-        const binary = new Uint8Array(pixelCount);
-        for (let i = 0; i < pixelCount; i++) {
-          binary[i] = matte.data[i] > 127 ? 1 : 0;
-        }
-        const autoMask: SubjectMask = {
-          data: binary,
-          softData: matte.data,
-          width: matte.width,
-          height: matte.height,
-        };
-        baseSubjectMaskRef.current = autoMask;
+        const refined = buildInitialSubjectMask(matte);
+        if (!refined) return;
+        baseSubjectMaskRef.current = refined;
 
-        // 사용자가 이미 특정 피사체를 탭으로 잠갔다면 그 선택을 덮어쓰지 않는다
-        if (!hasSubjectLockRef.current) {
-          subjectMaskRef.current = autoMask;
+        if (selectionRevision === 0 && selectionRevisionRef.current === 0) {
+          applySubject(refined, "automatic");
+          const depth = depthDataRef.current;
+          const range = depth && sampleSubjectDepthRange(depth, refined);
+          if (range) {
+            focusRangeRef.current = range;
+            setFocusRange(range);
+          }
         }
         setHasAutoMatte(true);
       } catch (e) {
@@ -368,7 +380,7 @@ export default function Home() {
         }
       }
     },
-    [estimateMatte, mattingAvailable]
+    [applySubject, estimateMatte, mattingAvailable]
   );
 
   // ── 이미지 업로드 ─────────────────────────────────────────────────────────
@@ -395,15 +407,15 @@ export default function Home() {
       depthDataRef.current = null;
       resultCanvasRef.current = null;
       setDownloadError(false);
-      subjectMaskRef.current = null;
+      applySubject(null, "automatic");
       baseSubjectMaskRef.current = null;
+      selectionRevisionRef.current = 0;
       setResultVersion(0);
       setMaskMode(false);
       setHistogramData([]);
-      setHasTappedFocus(false);
-      setHasSubjectLock(false);
+      setShowSubjectOutline(true);
+      setCompareMode(false);
       setHasAutoMatte(false);
-      hasSubjectLockRef.current = false;
       setTapFocusPoint(null);
       setTapFocusMode(false);
       // 새 이미지 업로드 시 초점 범위를 기본값으로 초기화
@@ -424,7 +436,7 @@ export default function Home() {
 
       await processImage(img);
     },
-    [cancelDepth, cancelMatte, processImage, renderResult]
+    [applySubject, cancelDepth, cancelMatte, processImage, renderResult]
   );
 
   const handleNewImageClick = useCallback(() => {
@@ -461,6 +473,7 @@ export default function Home() {
   // ── 초점 범위 슬라이더 ────────────────────────────────────────────────────
   const handleFocusRangeChange = useCallback(
     (range: [number, number]) => {
+      selectionRevisionRef.current++;
       focusRangeRef.current = range;
       setFocusRange(range);
       if (!uploadedImage || isProcessing) return;
@@ -482,6 +495,7 @@ export default function Home() {
 
   const handleFocusRangeCommit = useCallback(
     (range: [number, number]) => {
+      selectionRevisionRef.current++;
       focusRangeRef.current = range;
       setFocusRange(range);
       if (!uploadedImage || isProcessing) return;
@@ -507,6 +521,7 @@ export default function Home() {
     (selection: RatioPoint | RatioBox) => {
       const depth = depthDataRef.current;
       if (!uploadedImage || !depth || isProcessing) return;
+      selectionRevisionRef.current++;
 
       const box = "xMin" in selection ? selection : null;
       const point =
@@ -544,11 +559,9 @@ export default function Home() {
       const nextRange = subjectRange ?? sampleDepthRangeInBox(depth, localArea);
       focusRangeRef.current = nextRange;
       setFocusRange(nextRange);
-      setHasTappedFocus(true);
       setTapFocusPoint(point);
-      subjectMaskRef.current = subject;
-      hasSubjectLockRef.current = Boolean(subject);
-      setHasSubjectLock(Boolean(subject));
+      applySubject(subject, "manual");
+      setShowSubjectOutline(true);
 
       if (resultInteractiveRafRef.current) {
         cancelAnimationFrame(resultInteractiveRafRef.current);
@@ -561,20 +574,18 @@ export default function Home() {
       renderResult(uploadedImage, blurRadiusRef.current);
       setResultVersion((version) => version + 1);
     },
-    [uploadedImage, isProcessing, renderResult]
+    [applySubject, uploadedImage, isProcessing, renderResult]
   );
 
   const handleSubjectLockClear = useCallback(() => {
-    // 탭 잠금 해제 시 완전히 마스크가 없어지는 게 아니라 자동 매팅 결과(있다면)로 되돌아감
-    subjectMaskRef.current = baseSubjectMaskRef.current;
-    hasSubjectLockRef.current = false;
-    setHasSubjectLock(false);
+    selectionRevisionRef.current++;
+    applySubject(null, "manual");
     setTapFocusPoint(null);
 
     if (!uploadedImage || isProcessing || maskMode) return;
     renderResult(uploadedImage, blurRadiusRef.current, { blurInteractive: false });
     setResultVersion((version) => version + 1);
-  }, [uploadedImage, isProcessing, maskMode, renderResult]);
+  }, [applySubject, uploadedImage, isProcessing, maskMode, renderResult]);
   const handleBlurChange = useCallback(
     (value: number) => {
       blurRadiusRef.current = value;
@@ -681,10 +692,7 @@ export default function Home() {
   }, [uploadedImage, renderResult]);
 
   return (
-    <main
-      className="flex flex-col bg-[#0a0f18]"
-      style={{ height: "100dvh", overflow: "hidden" }}
-    >
+    <main className="flex flex-col" style={{ height: "100dvh", overflow: "hidden" }}>
       <input
         ref={fileInputRef}
         type="file"
@@ -693,151 +701,128 @@ export default function Home() {
         onChange={handleNewFileChange}
       />
 
-      <Header status={depthStatus} progress={depthProgress} />
+      <Header />
 
-      {/* lg 이상(데스크톱): 사진과 패널을 좌우로, 그 아래 폭에서는 기존처럼 위아래로 */}
-      <div className="flex flex-1 flex-col lg:flex-row lg:gap-3 lg:p-3 min-h-0">
-        {/* 프리뷰 영역 */}
-        <div className="relative mx-2 mt-1 min-h-0 flex-1 overflow-hidden rounded-t-xl border border-slate-800 bg-[#0c111b] lg:m-0 lg:rounded-xl">
-          {uploadedImage ? (
-            <>
-              {/* AI 처리 중 오버레이 */}
-              {isProcessing && (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm rounded-2xl">
-                  <div className="w-10 h-10 border-2 border-white/20 border-t-white rounded-full animate-spin mb-3" />
-                  <p className="text-white text-sm font-medium">AI 분석 중...</p>
-                  <p className="text-zinc-400 text-xs mt-1">
-                    {depthStatus === "loading_model"
-                      ? "거리 분석 모델을 준비하고 있어요"
-                      : "거리 정보를 계산하고 있어요"}
-                  </p>
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="editor-stage relative min-h-0 flex-1 overflow-hidden">
+            {!uploadedImage ? (
+              <div className="absolute inset-0 p-4">
+                <UploadZone onImageLoad={handleImageLoad} />
+              </div>
+            ) : maskMode ? (
+              <canvas
+                ref={maskCanvasRef}
+                className="absolute inset-0 block h-full w-full object-contain"
+              />
+            ) : (
+              resultCanvasRef.current && (
+                <div className="absolute inset-0 lg:inset-3">
+                  <CompareSlider
+                    originalImage={uploadedImage}
+                    resultCanvas={resultCanvasRef.current}
+                    tapFocusMode={tapFocusMode}
+                    compareMode={compareMode}
+                    subjectOutline={showSubjectOutline ? (subject?.mask ?? null) : null}
+                    focusPoint={subject ? null : tapFocusPoint}
+                    onTapFocus={handleFocusSelection}
+                    onBoxFocus={handleFocusSelection}
+                    resultVersion={resultVersion}
+                  />
                 </div>
-              )}
-              {!isProcessing && depthStatus === "error" && !maskMode && (
-                <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-center gap-2 rounded-lg bg-black/85 px-3 py-2 text-sm text-white">
-                  <span role="alert">거리 분석에 실패했습니다.</span>
-                  <button
-                    type="button"
-                    className="rounded-md bg-white px-2 py-1 font-medium text-black"
-                    onClick={() => {
-                      if (!isProcessingRef.current) void processImage(uploadedImage);
-                    }}
-                  >
-                    다시 시도
-                  </button>
-                </div>
-              )}
-              {downloadError && (
-                <div
-                  role="alert"
-                  className="absolute bottom-3 inset-x-3 z-20 rounded-lg bg-black/85 px-3 py-2 text-center text-sm text-red-300"
-                >
-                  사진을 저장하지 못했습니다. 다시 시도해 주세요.
-                </div>
-              )}
-              {fileError && (
-                <div
-                  role="alert"
-                  className="absolute bottom-3 inset-x-3 z-20 rounded-lg bg-black/90 px-3 py-2 text-center text-sm text-rose-300"
-                >
-                  새 사진을 열지 못했습니다. 다른 파일을 선택해 주세요.
-                </div>
-              )}
+              )
+            )}
+          </div>
 
-              {/* 마스크 모드 */}
-              {maskMode ? (
-                <>
-                  {/* CompareSlider와 동일: 부모를 꽉 채운 뒤 캔버스만 비율 유지 축소 */}
-                  <div className="absolute inset-0 overflow-hidden rounded-2xl">
-                    <canvas
-                      ref={maskCanvasRef}
-                      className="absolute inset-0 block h-full w-full object-contain"
-                    />
-                  </div>
-                  {hasSubjectLock && (
-                    <div className="pointer-events-none absolute top-3 inset-x-3 text-center text-xs text-sky-100">
-                      <span className="rounded-full bg-slate-950/90 px-3 py-1.5">
-                        하늘색 영역은 피사체 보호 범위입니다
-                      </span>
-                    </div>
-                  )}
-                  {!isProcessing && !depthDataRef.current && (
-                    <div className="absolute top-3 inset-x-0 flex justify-center z-10 pointer-events-none">
-                      <div className="bg-black/60 backdrop-blur-sm border border-red-500/40 text-red-300 text-xs font-medium px-3 py-1.5 rounded-lg">
-                        거리 맵 추정 실패 — 원본 이미지를 표시합니다
-                      </div>
-                    </div>
-                  )}
-                </>
+          {uploadedImage && (
+            <div className="editor-toolbar editor-divider flex min-h-12 shrink-0 items-center justify-between gap-3 border-t px-3 py-1.5 sm:px-5">
+              <div className="editor-muted text-xs" role="status">
+                {fileError
+                  ? "새 사진을 열지 못했습니다."
+                  : downloadError
+                    ? "사진을 저장하지 못했습니다."
+                    : isProcessing
+                      ? depthStatus === "loading_model" && depthProgress > 0
+                        ? `분석 준비 중 · ${depthProgress}%`
+                        : "사진 분석 중…"
+                      : depthStatus === "error"
+                        ? "사진을 분석하지 못했습니다."
+                        : maskMode
+                          ? "거리 맵"
+                          : tapFocusMode
+                            ? "사진을 누르거나 피사체 주변을 드래그하세요."
+                            : compareMode
+                              ? "왼쪽 원본 · 오른쪽 결과"
+                              : `${uploadedImage.naturalWidth} × ${uploadedImage.naturalHeight}`}
+              </div>
+              {depthStatus === "error" && !isProcessing ? (
+                <button
+                  type="button"
+                  className="editor-action shrink-0"
+                  onClick={() => {
+                    if (!isProcessingRef.current) void processImage(uploadedImage);
+                  }}
+                >
+                  다시 시도
+                </button>
+              ) : maskMode ? (
+                <button
+                  type="button"
+                  className="editor-action shrink-0"
+                  onClick={handleMaskModeToggle}
+                >
+                  편집 화면
+                </button>
               ) : (
-                /* Before/After 비교 슬라이더 — 항상 표시 */
-                resultCanvasRef.current && (
-                  <div className="absolute inset-0">
-                    <CompareSlider
-                      originalImage={uploadedImage}
-                      resultCanvas={resultCanvasRef.current}
-                      tapFocusMode={tapFocusMode}
-                      subjectLocked={hasSubjectLock}
-                      focusPoint={tapFocusPoint}
-                      onTapFocus={handleFocusSelection}
-                      onBoxFocus={handleFocusSelection}
-                      resultVersion={resultVersion}
-                    />
-                    {!tapFocusMode && !hasTappedFocus && !isProcessing && (
-                      <div className="absolute bottom-4 inset-x-0 flex justify-center pointer-events-none z-10">
-                        <div className="flex items-center gap-2 bg-black/70 backdrop-blur-sm border border-white/15 text-white text-xs font-medium px-3.5 py-2 rounded-full shadow-lg">
-                          <span className="text-center px-1">
-                            「피사체 선택」을 켜고 사진을 탭하거나 드래그하세요
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )
+                <button
+                  type="button"
+                  className="editor-action shrink-0"
+                  disabled={isProcessing || tapFocusMode}
+                  aria-pressed={compareMode && !tapFocusMode}
+                  onClick={() => setCompareMode((value) => !value)}
+                >
+                  전후 비교
+                </button>
               )}
-            </>
-          ) : (
-            <div className="absolute inset-0 p-4">
-              <UploadZone onImageLoad={handleImageLoad} />
             </div>
           )}
         </div>
 
-        <AnimatePresence>
-          {uploadedImage && (
-            <BottomSheet
-              blurRadius={blurRadius}
-              onBlurChange={handleBlurChange}
-              focusFeather={focusFeather}
-              onFocusFeatherChange={handleFocusFeatherChange}
-              onNewImage={handleNewImageClick}
-              onDownload={handleDownload}
-              isProcessing={isProcessing}
-              isSaving={isSaving}
-              editingAvailable={depthStatus === "ready"}
-              maskMode={maskMode}
-              onMaskModeToggle={handleMaskModeToggle}
-              bokehShape={bokehShape}
-              onBokehShapeChange={(shape) => {
-                bokehShapeRef.current = shape;
-                setBokehShape(shape);
-              }}
-              focusRange={focusRange}
-              onFocusRangeChange={handleFocusRangeChange}
-              onFocusRangeCommit={handleFocusRangeCommit}
-              histogramData={histogramData}
-              tapFocusMode={tapFocusMode}
-              hasSubjectLock={hasSubjectLock}
-              mattingAvailable={mattingAvailable && depthStatus === "ready"}
-              mattingStatus={mattingStatus}
-              mattingProgress={mattingProgress}
-              hasAutoMatte={hasAutoMatte}
-              onAutoMatting={() => void processMatting(uploadedImage)}
-              onSubjectLockClear={handleSubjectLockClear}
-              onTapFocusModeToggle={() => setTapFocusMode((v) => !v)}
-            />
-          )}
-        </AnimatePresence>
+        {uploadedImage && (
+          <BottomSheet
+            blurRadius={blurRadius}
+            onBlurChange={handleBlurChange}
+            focusFeather={focusFeather}
+            onFocusFeatherChange={handleFocusFeatherChange}
+            onNewImage={handleNewImageClick}
+            onDownload={handleDownload}
+            isProcessing={isProcessing}
+            isSaving={isSaving}
+            editingAvailable={depthStatus === "ready"}
+            maskMode={maskMode}
+            onMaskModeToggle={handleMaskModeToggle}
+            bokehShape={bokehShape}
+            onBokehShapeChange={(shape) => {
+              bokehShapeRef.current = shape;
+              setBokehShape(shape);
+            }}
+            focusRange={focusRange}
+            onFocusRangeChange={handleFocusRangeChange}
+            onFocusRangeCommit={handleFocusRangeCommit}
+            histogramData={histogramData}
+            tapFocusMode={tapFocusMode}
+            subjectSource={subject?.source ?? null}
+            showSubjectOutline={showSubjectOutline}
+            onToggleSubjectOutline={() => setShowSubjectOutline((value) => !value)}
+            mattingAvailable={mattingAvailable && depthStatus === "ready"}
+            mattingStatus={mattingStatus}
+            mattingProgress={mattingProgress}
+            hasAutoMatte={hasAutoMatte}
+            onAutoMatting={() => void processMatting(uploadedImage)}
+            onSubjectLockClear={handleSubjectLockClear}
+            onTapFocusModeToggle={() => setTapFocusMode((value) => !value)}
+          />
+        )}
       </div>
     </main>
   );

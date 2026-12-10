@@ -11,41 +11,17 @@ interface FocusRangeSliderProps {
   disabled?: boolean;
 }
 
-function turboColor(t: number): [number, number, number] {
-  const stops: Array<[number, number, number, number]> = [
-    [0.0, 48, 18, 59],
-    [0.2, 50, 100, 190],
-    [0.4, 40, 200, 220],
-    [0.6, 100, 220, 80],
-    [0.8, 245, 180, 40],
-    [1.0, 230, 55, 35],
-  ];
-  for (let i = 0; i < stops.length - 1; i++) {
-    const a = stops[i];
-    const b = stops[i + 1];
-    if (t >= a[0] && t <= b[0]) {
-      const lt = (t - a[0]) / (b[0] - a[0]);
-      return [
-        Math.round(a[1] + (b[1] - a[1]) * lt),
-        Math.round(a[2] + (b[2] - a[2]) * lt),
-        Math.round(a[3] + (b[3] - a[3]) * lt),
-      ];
-    }
-  }
-  return [230, 55, 35];
-}
-
 /** 모바일 권장 최소 터치 폭 (약 44px) */
 const EDGE_HIT = 44;
 
 /** 히스토그램 트랙 높이 */
-const TRACK_H = 52;
+const TRACK_H = 46;
 
 /** 막대 최대 높이 비율 (트랙 대비, 낮출수록 더 낮은 히스토그램) */
 const BAR_MAX_FRAC = 0.68;
 
 /** 초점 윈도우 안쪽 테두리 (inset ring) */
-const INSET_RING = "inset 0 0 0 2px rgba(255,255,255,0.92)";
+const INSET_RING = "inset 0 0 0 1px #e2bf85";
 
 export default function FocusRangeSlider({
   value,
@@ -88,7 +64,7 @@ export default function FocusRangeSlider({
       const W = rect.width;
       const H = rect.height;
 
-      ctx.fillStyle = "#18181b";
+      ctx.fillStyle = "#181715";
       ctx.fillRect(0, 0, W, H);
 
       if (histogramData && histogramData.length > 0) {
@@ -96,22 +72,13 @@ export default function FocusRangeSlider({
         const maxCount = Math.max(...histogramData);
         if (maxCount > 0) {
           const bw = W / bins;
+          ctx.fillStyle = "#a9a092";
           for (let i = 0; i < bins; i++) {
-            const t = i / (bins - 1);
-            const [r, g, b] = turboColor(t);
             const bh = (histogramData[i] / maxCount) * H * BAR_MAX_FRAC;
-            ctx.fillStyle = `rgba(${r},${g},${b},0.78)`;
             const x = W - (i + 1) * bw;
             ctx.fillRect(x, H - bh, bw + 0.5, bh);
           }
         }
-      } else {
-        const grad = ctx.createLinearGradient(0, 0, W, 0);
-        grad.addColorStop(0, "rgba(230,55,35,0.22)");
-        grad.addColorStop(0.45, "rgba(40,200,220,0.22)");
-        grad.addColorStop(1, "rgba(48,18,59,0.22)");
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, W, H);
       }
     };
 
@@ -259,7 +226,7 @@ export default function FocusRangeSlider({
 
         <div
           {...makeHandlers("left")}
-          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-sky-300/30"
+          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-[#e2bf85]/30"
           style={{ left: `calc(${min}% - ${halfHit}px)`, width: EDGE_HIT }}
           role="slider"
           aria-label="초점 범위 왼쪽"
@@ -284,7 +251,7 @@ export default function FocusRangeSlider({
 
         <div
           {...makeHandlers("right")}
-          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-sky-300/30"
+          className="absolute inset-y-0 z-20 flex cursor-ew-resize items-center justify-center focus-visible:bg-[#e2bf85]/30"
           style={{ left: `calc(${max}% - ${halfHit}px)`, width: EDGE_HIT }}
           role="slider"
           aria-label="초점 범위 오른쪽"
@@ -300,11 +267,11 @@ export default function FocusRangeSlider({
       </div>
 
       <div className="flex justify-between items-center mt-1.5">
-        <span className="text-slate-300 text-xs">← 가까이</span>
-        <span className="text-slate-300 text-xs tabular-nums">
+        <span className="editor-muted text-xs">← 가까이</span>
+        <span className="editor-muted text-xs tabular-nums">
           {min}% - {max}%
         </span>
-        <span className="text-slate-300 text-xs">멀리 →</span>
+        <span className="editor-muted text-xs">멀리 →</span>
       </div>
     </div>
   );

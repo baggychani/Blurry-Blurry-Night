@@ -3,8 +3,13 @@
 @tailwind utilities;
 
 :root {
-  --background: #0a0a0a;
-  --foreground: #ededed;
+  --background: #1c1b1a;
+  --foreground: #f1eee8;
+  --editor-panel: #22211f;
+  --editor-stage: #151514;
+  --editor-line: #393733;
+  --editor-muted: #b9b3aa;
+  --editor-accent: #e2bf85;
 }
 
 * {
@@ -17,10 +22,86 @@ html,
 body {
   max-width: 100vw;
   overflow-x: hidden;
-  background: #0a0a0a;
-  color: #ededed;
+  background: var(--background);
+  color: var(--foreground);
   /* 모바일 탭 하이라이트 제거 */
   -webkit-tap-highlight-color: transparent;
+}
+
+.editor-header,
+.editor-toolbar {
+  background: var(--background);
+  border-bottom: 1px solid var(--editor-line);
+}
+
+.editor-moon {
+  width: 15px;
+  height: 15px;
+  rotate: -24deg;
+  border-radius: 50%;
+  box-shadow: -4px 2px 0 0 var(--editor-accent);
+  margin-left: 4px;
+}
+
+.editor-stage {
+  background: var(--editor-stage);
+}
+
+.editor-panel {
+  background: var(--editor-panel);
+}
+
+.editor-divider {
+  border-color: var(--editor-line);
+}
+
+.editor-muted {
+  color: var(--editor-muted);
+}
+
+.editor-action {
+  min-height: 38px;
+  border: 1px solid var(--editor-line);
+  border-radius: 5px;
+  padding: 6px 10px;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.25rem;
+}
+
+.editor-action:hover:enabled {
+  background: #302e2a;
+}
+
+.editor-action[aria-pressed="true"] {
+  border-color: #8f7956;
+  background: #352e24;
+  color: #f3d9a9;
+}
+
+.editor-action:disabled,
+.editor-primary:disabled {
+  opacity: 0.5;
+}
+
+.editor-primary {
+  min-height: 40px;
+  border-radius: 5px;
+  background: #eee9df;
+  color: #24211e;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.editor-primary:hover:enabled {
+  background: white;
+}
+
+.editor-action:focus-visible,
+.editor-primary:focus-visible,
+.editor-focus:focus-visible {
+  outline: 2px solid var(--editor-accent);
+  outline-offset: 2px;
 }
 
 .editor-range {
@@ -32,8 +113,8 @@ body {
   vertical-align: middle;
   --slider-track: linear-gradient(
     to right,
-    #bae6fd var(--slider-fill),
-    #3b4a61 var(--slider-fill)
+    var(--editor-accent) var(--slider-fill),
+    #4c4943 var(--slider-fill)
   );
 }
 
@@ -43,7 +124,7 @@ body {
 }
 
 .editor-range:focus-visible {
-  outline: 2px solid #bae6fd;
+  outline: 2px solid var(--editor-accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -60,9 +141,9 @@ body {
   margin-top: -6px;
   width: 18px;
   height: 18px;
-  border: 2px solid #111722;
+  border: 2px solid var(--editor-panel);
   border-radius: 100%;
-  background: #e0f2fe;
+  background: #eee9df;
 }
 
 .editor-range::-moz-range-track {
@@ -74,7 +155,7 @@ body {
 .editor-range::-moz-range-thumb {
   width: 14px;
   height: 14px;
-  border: 2px solid #111722;
+  border: 2px solid var(--editor-panel);
   border-radius: 100%;
-  background: #e0f2fe;
+  background: #eee9df;
 }
